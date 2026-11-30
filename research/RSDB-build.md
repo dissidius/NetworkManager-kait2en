@@ -1,7 +1,7 @@
 # BCM4364 RSDB diagnostic build 1
 
 Exact Fedora 45 kernel 7.3.4-300.fc45.x86_64; pinned KaiT2en commit
-ba0f3f6ebd510f742f6165b13d2fce13ddda6977; 27 installed patch hashes enforced.
+6915384500c59c7ac4842977a40b4269f122bdbc; 27 installed patch hashes enforced.
 Source RPM + kernel-devel from Fedora Koji. Diagnostic changes only:
 allowlisted lifecycle firmware command and IOVAR status logging; scalar
 chanspec/apsta values when exactly 4 bytes. RSDB mode ABI is not assumed.
