@@ -2,8 +2,8 @@
 set -Eeuo pipefail
 export LC_ALL=C
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-KVER=7.3.4-300.fc45.x86_64
-VER=7.3.4
+KVER=7.3.6-300.fc45.x86_64
+VER=7.3.6
 REL=300.fc45
 UPSTREAM=6915384500c59c7ac4842977a40b4269f122bdbc
 KOJI="https://kojipkgs.fedoraproject.org/packages/kernel/$VER/$REL"
@@ -61,6 +61,7 @@ for mod in brcmutil/brcmutil.ko brcmfmac/brcmfmac.ko brcmfmac/wcc/brcmfmac-wcc.k
     xz --check=crc32 --lzma2=dict=1MiB "$OUT/modules/${mod##*/}"
 done
 cp "$ROOT/research/rsdb-install.sh" "$OUT/"
+cp "$ROOT/research/installed-patch-hashes.txt" "$OUT/"
 cp "$ROOT/research/RSDB-build.md" "$OUT/README.md"
 printf 'kernel=%s\nupstream=%s\n' "$KVER" "$UPSTREAM" > "$OUT/build-info.txt"
-(cd "$OUT" && sha256sum modules/*.ko.xz rsdb-install.sh rsdb-diagnostics.patch README.md build-info.txt > SHA256SUMS)
+(cd "$OUT" && sha256sum modules/*.ko.xz rsdb-install.sh rsdb-diagnostics.patch README.md build-info.txt installed-patch-hashes.txt > SHA256SUMS)

@@ -1,7 +1,7 @@
 # BCM4364 RSDB diagnostic build 1
 
-Exact Fedora 45 kernel 7.3.4-300.fc45.x86_64; pinned KaiT2en commit
-6915384500c59c7ac4842977a40b4269f122bdbc; 27 installed patch hashes enforced.
+Exact Fedora 45 kernel 7.3.6-300.fc45.x86_64; pinned KaiT2en commit
+6915384500c59c7ac4842977a40b4269f122bdbc; 27 patch hashes from the November 25 installation enforced. Compare the current installed patch set with this manifest before using the build; kernel upgrades can coincide with patch updates.
 Source RPM + kernel-devel from Fedora Koji. Diagnostic changes only:
 allowlisted lifecycle firmware command and IOVAR status logging; scalar
 chanspec/apsta values when exactly 4 bytes. RSDB mode ABI is not assumed.
@@ -31,7 +31,7 @@ Test working SCC then failing cross-band once. After each test:
     sudo journalctl -k -b --no-pager | grep KAI_RSDB
 
 Offline rollback:
-    sudo /var/lib/kait2en-rsdb-diagnostics/7.3.4-300.fc45.x86_64/rollback.sh rollback
+    sudo /var/lib/kait2en-rsdb-diagnostics/7.3.6-300.fc45.x86_64/rollback.sh rollback
     sudo reboot
 
 Rollback preserves backup. To reinstall after successful rollback, manually

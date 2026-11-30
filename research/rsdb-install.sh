@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-KVER=7.3.4-300.fc45.x86_64
+KVER=7.3.6-300.fc45.x86_64
 [[ $EUID = 0 && $(uname -r) = "$KVER" ]] || { echo "Run as root on $KVER"; exit 1; }
 DIR="$(cd "$(dirname "$0")" && pwd)"
 TARGET="/usr/lib/modules/$KVER/updates/kait2en-wireless"
@@ -19,6 +19,8 @@ restore() {
 case "${1:-}" in
 install)
     (cd "$DIR" && sha256sum -c SHA256SUMS)
+    PATCHDIR=/usr/local/libexec/kait2en/wireless/patches
+    (cd "$PATCHDIR" && sha256sum -- *.patch | cut -d " " -f 1) | diff -u "$DIR/installed-patch-hashes.txt" -
     [[ ! -e "$BACKUP" ]] || { echo "Backup already exists; rollback first"; exit 1; }
     for m in "${modules[@]}"; do
         [[ -f "$TARGET/$m.ko.xz" && -f "$DIR/modules/$m.ko.xz" ]]
