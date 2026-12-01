@@ -6,16 +6,18 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 TARGET="/usr/lib/modules/$KVER/updates/kait2en-wireless"
 BACKUP="/var/lib/kait2en-rsdb-diagnostics/$KVER"
 modules=(brcmutil brcmfmac brcmfmac-wcc brcmfmac-cyw brcmfmac-bca)
-restore() {
+restore_from() {
+    local source="$1"
     for m in "${modules[@]}"; do
-        [[ -f "$BACKUP/$m.ko.xz" ]] || return 1
+        [[ -f "$source/$m.ko.xz" ]] || return 1
     done
     for m in "${modules[@]}"; do
-        install -m644 "$BACKUP/$m.ko.xz" "$TARGET/$m.ko.xz"
+        install -m644 "$source/$m.ko.xz" "$TARGET/$m.ko.xz"
     done
     depmod -a "$KVER"
     dracut --force "/boot/initramfs-$KVER.img" "$KVER"
 }
+restore() { restore_from "$BACKUP"; }
 case "${1:-}" in
 install)
     (cd "$DIR" && sha256sum -c SHA256SUMS)
@@ -41,10 +43,46 @@ install)
     trap - ERR
     echo "Installed. Reboot with Ethernet available. Offline rollback: sudo $BACKUP/rollback.sh rollback"
     ;;
+upgrade)
+    # Never overwrite the original offline rollback. Require an exact v2 input.
+    (cd "$DIR" && sha256sum -c SHA256SUMS)
+    PATCHDIR=/usr/local/libexec/kait2en/wireless/patches
+    (cd "$PATCHDIR" && sha256sum -- *.patch | cut -d " " -f 1) | diff -u "$DIR/installed-patch-hashes.txt" -
+    [[ -n "$2" && -d "$2/modules" ]]
+    PREV="$(cd "$2" && pwd)"
+    (cd "$PREV" && sha256sum -c SHA256SUMS)
+    [[ -f "$BACKUP/rollback.sh" ]]
+    (cd "$BACKUP" && sha256sum -c SHA256SUMS)
+    SNAP="$BACKUP/v2-before-v3"
+    [[ ! -e "$SNAP" ]] || { echo "v2 snapshot already exists; refusing overwrite"; exit 1; }
+    for m in "${modules[@]}"; do
+        cmp -s "$PREV/modules/$m.ko.xz" "$TARGET/$m.ko.xz"
+        [[ "$(modinfo -F vermagic "$DIR/modules/$m.ko.xz")" = "$KVER "* ]]
+    done
+    mkdir "$SNAP"
+    for m in "${modules[@]}"; do
+        cp -p "$TARGET/$m.ko.xz" "$SNAP/"
+    done
+    (cd "$SNAP" && sha256sum *.ko.xz > SHA256SUMS)
+    trap 'echo "Upgrade failed; restoring v2" >&2; restore_from "$SNAP" || echo "Use original offline rollback" >&2' ERR
+    for m in "${modules[@]}"; do
+        install -m644 "$DIR/modules/$m.ko.xz" "$TARGET/$m.ko.xz"
+    done
+    depmod -a "$KVER"
+    dracut --force "/boot/initramfs-$KVER.img" "$KVER"
+    trap - ERR
+    echo "v3 installed; reboot with fallback available. Original backup preserved at $BACKUP."
+    ;;
+rollback-v2)
+    SNAP="$BACKUP/v2-before-v3"
+    (cd "$SNAP" && sha256sum -c SHA256SUMS)
+    restore_from "$SNAP"
+    echo "v2 restored. Reboot."
+    ;;
 rollback)
     (cd "$BACKUP" && sha256sum -c SHA256SUMS)
     restore
     echo "Original modules restored. Reboot. Backup retained at $BACKUP."
     ;;
-*) echo "Usage: $0 install|rollback"; exit 2;;
+*) echo "Usage: $0 install|upgrade /path/to/v2|rollback-v2|rollback"; exit 2;;
 esac
