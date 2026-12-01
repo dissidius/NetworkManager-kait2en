@@ -1,7 +1,7 @@
-# BCM4364 RSDB diagnostic build 1
+# BCM4364 RSDB diagnostic build 2 — updated upstream baseline
 
 Exact Fedora 45 kernel 7.3.6-300.fc45.x86_64; pinned KaiT2en commit
-6915384500c59c7ac4842977a40b4269f122bdbc; 27 patch hashes from the November 25 installation enforced. Compare the current installed patch set with this manifest before using the build; kernel upgrades can coincide with patch updates.
+fd6338bd7c12eb5fdebe9b08bcaa035cca6f586d; 27 patch hashes from the December 1 updated installation enforced. Compare the current installed patch set with this manifest before using the build; kernel upgrades can coincide with patch updates.
 Source RPM + kernel-devel from Fedora Koji. Diagnostic changes only:
 allowlisted lifecycle firmware command and IOVAR status logging; scalar
 chanspec/apsta values when exactly 4 bytes. RSDB mode ABI is not assumed.
@@ -39,3 +39,6 @@ archive the backup directory first. If boot fails, use another kernel or
 rescue environment and restore the five backed-up files to the original
 module directory for the target kernel, then depmod and regenerate its
 initramfs. The script intentionally rejects other running kernels.
+
+## December 1 baseline
+Firmware feature mask 040c38a4 unchanged, quirk mask 00000004 AWDL_NO_SDB. Upstream patch 0010 documents a BCM4364 firmware trap with AWDL SDB slot_bss while STA is on 5 GHz. This AWDL-specific quirk does not disable general RSDB and does not prove the AP+STA failure shares its cause. Retest unmodified upstream driver before using the diagnostic build. Ten patch hashes changed versus the original baseline. No firmware writes added.

@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KVER=7.3.6-300.fc45.x86_64
 VER=7.3.6
 REL=300.fc45
-UPSTREAM=6915384500c59c7ac4842977a40b4269f122bdbc
+UPSTREAM=fd6338bd7c12eb5fdebe9b08bcaa035cca6f586d
 KOJI="https://kojipkgs.fedoraproject.org/packages/kernel/$VER/$REL"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
