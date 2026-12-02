@@ -1,4 +1,4 @@
-# BCM4364 RSDB v5 — secondary AP lifecycle experiments
+# BCM4364 RSDB v6 — firmware mode ABI diagnostics
 
 Exact Fedora 45 kernel 7.3.6-300.fc45.x86_64; pinned KaiT2en commit
 fd6338bd7c12eb5fdebe9b08bcaa035cca6f586d; 27 patch hashes from the December 1 updated installation enforced. Compare the current installed patch set with this manifest before using the build; kernel upgrades can coincide with patch updates.
@@ -66,4 +66,25 @@ V4 enabled APSTA on exact Apple BCM4364. Both phones completed WPA2 and DHCP in 
 
 All modes default off. Use one-boot GRUB editing only. First validate default-off normal STA. Then compare on same uplink/BSSID, same AP channel/width/security with brcmfmac.kai_apsta=1 and no other flags. Extra bounded snapshots after UP, before SSID, after SSID. Next compare brcmfmac.kai_apsta=1 brcmfmac.kai_bss_start=1 (skip UP only, legacy SET_SSID). If needed, brcmfmac.kai_apsta=1 brcmfmac.kai_bss_start=2 (skip UP, BSS-specific ssid then bss enable). Separate shutdown experiment brcmfmac.kai_bss_stop=1 with APSTA enabled; combine with start mode 2 for scoped shutdown of scoped startup. Test one variable at a time; use normal reboot without args if network fails. Firmware may reject any command. A failed BSS disable returns error, no silent legacy reset fallback; reboot normally if needed. Firmware key handling, regulatory settings, AP mode selection, chanspec setting, and interface combination validation are unchanged. Existing shared MPC/ARP/ND handling retained; further investigation may be required. No rsdb_mode write or forced SCC. Hardware guard matches 14e4:4464/106b:07bf, secondary non-MBSS AP, RSDB feature, primary STA role, successful apsta=1 readback. Unsupported modes fall back to legacy and log effective mode. No private log publishing. Check sysfs kai_apsta, kai_bss_start and kai_bss_stop and KAI_RSDB v5 requested/effective logs. Prior snapshots untouched; v4-before-v5 verifies exact v4 package and installed modules. Build success is not runtime validation.
 
-Reference for lifecycle concept: https://lkml.rescloud.iu.edu/hypermail/linux/kernel/2207.2/08140.html (CYW89359, different firmware; experimental adaptation, not upstream approval).
+Reference for lifecycle concept: https://lists.openwall.net/netdev/2022/07/22/158 (CYW89359, different firmware; experimental adaptation, not upstream approval).
+
+
+## V6 read-only RSDB mode probe (December 2)
+
+V5 Test A: APSTA=1, legacy UP and security steps preserve distinct channel readbacks; SET_SSID activates AP and primary channel readback collapses. Test C: mode 2 skips UP, BSS-specific SSID and enable both return success; readbacks collapse only after BSS enable. Reproduced on primary AP channels 36 and 40 (80 MHz same block). No stable independent-channel traffic. BSS disable returns success and skips the failing legacy SET_AP=0 operation; both shutdown paths recover when uplink autoconnect is enabled. Recovery times from first check ~15 vs ~24 seconds are single runs, not controlled performance proof. Earlier recovery failure confounded by disabled autoconnect. No identifying logs included.
+
+Vendor comparison (not Apple ABI proof): https://android.googlesource.com/kernel/amlogic-tv-modules/dhd-driver/+/848138121a6d66498c71dde25d5c6adb34385126/bcmdhd.1.579.77.41.1.cn/include/wlioctl.h defines wl_config_t as two 32-bit words, config (-1 auto, 0 off, 1 on), status (0/1). https://nest-open-source.googlesource.com/manifest_repos/dhd-driver/+/5ebba93749cc647bdcf5c40b30237836c679c165/bcmdhd.101.10.361.x/dhd_config.c uses that structure for a SET. Do not assume Apple firmware has the same ABI. V6 makes no rsdb_mode writes and does not introduce DOWN/UP or force a mode.
+
+V6 adds kai_rsdb_probe (default N, read-only module parameter). On exact PCI/subsystem 14e4:4464/106b:07bf only, when enabled, request two little-endian words at preinit before/after APSTA and existing AP lifecycle snapshots. Preserve v5 4-byte reads. PCIe MSGBUF logs actual firmware-reported reply_len for exact rsdb_mode GET_VAR (including existing scalar queries). Pair transport lines with probe lines; request_len includes IOVAR name and buffer, not reply length. If reply_len < 8 or errors, do not interpret word1 (may be residual request bytes). Even >=8 does not prove vendor semantics; correlate raw values across stages. No other firmware buffer dumps. No new firmware writes. Additional reads may affect timing. All v5 flags and hardware gates preserved.
+
+Upgrade from exact V5 package:
+    sudo bash rsdb-install.sh upgrade-v5 /path/to/extracted/v5
+    sudo reboot
+Rollback: sudo bash rsdb-install.sh rollback-v5; sudo reboot
+Original and all prior snapshots preserved. Validate normal boot first, probe off. For the opt-in read-only boot use grubby on the exact running kernel (or one-time GRUB editor):
+    sudo grubby --update-kernel="/boot/vmlinuz-$(uname -r)" --args="brcmfmac.kai_rsdb_probe=1"
+    sudo reboot
+Verify kai_rsdb_probe=Y, normal Wi-Fi, and remove persistent flag immediately (active until reboot):
+    sudo grubby --update-kernel="/boot/vmlinuz-$(uname -r)" --remove-args="brcmfmac.kai_rsdb_probe=1"
+    sudo journalctl -k -b --no-pager | grep 'KAI_RSDB v6'
+Only after normal probe is validated, repeat with APSTA and same cross-band profile, keeping autoconnect enabled. No explicit RSDB write until actual response length and interpretation are examined. Build success is not hardware validation.

@@ -350,3 +350,73 @@ s = s[:a] + s[b:]
 v4_once('#include <linux/module.h>', '#include <linux/module.h>\n' + params + '\n')
 p.write_text(s)
 print("Instrumented v5 AP lifecycle modes and additional checkpoints in", p)
+
+
+# V6: opt-in read-only probe of the vendor candidate two-word RSDB ABI.
+# Report transport response length separately; data_get alone copies the
+# requested number of bytes even if firmware returned a shorter response.
+p = p.parent / "common.c"
+s = p.read_text()
+helper = r"""
+/* V6: only read the candidate two-word ABI, never set rsdb_mode. */
+static bool kai_rsdb_probe;
+module_param(kai_rsdb_probe, bool, 0444);
+MODULE_PARM_DESC(kai_rsdb_probe, "Read candidate 8-byte RSDB mode on exact Apple BCM4364");
+
+void kai_rsdb_probe_state(struct brcmf_if *ifp, const char *stage)
+{
+	struct device *dev = ifp->drvr->bus_if->dev;
+	struct pci_dev *pdev;
+	__le32 words[2] = { 0, 0 };
+	int ret;
+
+	if (!kai_rsdb_probe || ifp->ifidx != 0 || !dev || !dev_is_pci(dev))
+		return;
+	pdev = to_pci_dev(dev);
+	if (pdev->vendor != 0x14e4 || pdev->device != 0x4464 ||
+	    pdev->subsystem_vendor != 0x106b || pdev->subsystem_device != 0x07bf)
+		return;
+
+	ret = brcmf_fil_iovar_data_get(ifp, "rsdb_mode", words, sizeof(words));
+	pr_info("KAI_RSDB v6 probe stage=%s if=%d ret=%d requested=8 word0=0x%08x word1=0x%08x (check transport reply_len)\n",
+		stage, ifp->ifidx, ret, ret ? 0 : le32_to_cpu(words[0]),
+		ret ? 0 : le32_to_cpu(words[1]));
+}
+
+"""
+v4_once('int brcmf_c_preinit_dcmds(struct brcmf_if *ifp)', helper + 'int brcmf_c_preinit_dcmds(struct brcmf_if *ifp)')
+v4_once('\tkai_apsta_init(ifp);', '\tkai_rsdb_probe_state(ifp, "preinit-before-apsta");\n\tkai_apsta_init(ifp);\n\tkai_rsdb_probe_state(ifp, "preinit-after-apsta");')
+p.write_text(s)
+
+p = p.parent / "common.h"
+s = p.read_text()
+v4_once('int brcmf_c_preinit_dcmds(struct brcmf_if *ifp);',
+        'void kai_rsdb_probe_state(struct brcmf_if *ifp, const char *stage);\nint brcmf_c_preinit_dcmds(struct brcmf_if *ifp);')
+p.write_text(s)
+
+p = p.parent / "cfg80211.c"
+s = p.read_text()
+within("kai_rsdb_snapshot", '\tfor (i = 0; i < ARRAY_SIZE(names); i++) {',
+       '\tkai_rsdb_probe_state(sta, stage);\n\n\tfor (i = 0; i < ARRAY_SIZE(names); i++) {')
+p.write_text(s)
+
+# PCIe MSGBUF has the actual response length, unlike the FIL public API.
+# Name check is before the query overwrites the request; log only exact
+# rsdb_mode GET_VAR requests, not arbitrary buffers or security payloads.
+p = p.parent / "msgbuf.c"
+s = p.read_text()
+if '#include "fwil.h"' not in s:
+    v4_once('#include "proto.h"', '#include "proto.h"\n#include "fwil.h"')
+within("brcmf_msgbuf_query_dcmd",
+       '\tint err;\n',
+       '\tint err;\n\tbool kai_rsdb_query = cmd == BRCMF_C_GET_VAR && buf &&\n'
+       '\t\tlen >= sizeof("rsdb_mode") &&\n'
+       '\t\t!memcmp(buf, "rsdb_mode", sizeof("rsdb_mode"));\n')
+within("brcmf_msgbuf_query_dcmd",
+       '\t*fwerr = msgbuf->ioctl_resp_status;',
+       '\t*fwerr = msgbuf->ioctl_resp_status;\n'
+       '\tif (kai_rsdb_query)\n'
+       '\t\tpr_info("KAI_RSDB v6 transport if=%d request_len=%u reply_len=%u fwerr=%d\\n",\n'
+       '\t\t\tifidx, len, (unsigned int)msgbuf->ioctl_resp_ret_len, *fwerr);')
+p.write_text(s)
+print("Instrumented v6 opt-in RSDB read and exact PCIe response length in", p)
