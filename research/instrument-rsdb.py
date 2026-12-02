@@ -157,3 +157,56 @@ within(event, "\ts32 err = 0;", r'''	s32 err = 0;
 			e->flags, e->status, e->reason);''')
 p.write_text(s)
 print("Instrumented bounded AP lifecycle snapshots and event metadata in", p)
+
+
+# v4: one opt-in firmware initialization experiment; no other behavior changes.
+p = p.parent / "common.c"
+s = p.read_text()
+
+def v4_once(old, new):
+    global s
+    if s.count(old) != 1:
+        raise SystemExit("Missing/ambiguous v4 common.c anchor: " + repr(old))
+    s = s.replace(old, new, 1)
+
+v4_once('#include <linux/module.h>', '#include <linux/module.h>\n#include <linux/pci.h>')
+anchor = 'int brcmf_c_preinit_dcmds(struct brcmf_if *ifp)'
+helper = r"""
+/* Experimental Apple BCM4364 APSTA initialization. Default off. */
+static bool kai_apsta;
+module_param(kai_apsta, bool, 0444);
+MODULE_PARM_DESC(kai_apsta, "Experimentally enable APSTA on Apple BCM4364 at firmware initialization");
+
+static void kai_apsta_init(struct brcmf_if *ifp)
+{
+	struct device *dev = ifp->drvr->bus_if->dev;
+	struct pci_dev *pdev;
+	u32 before = 0, after = 0;
+	int ret, set_ret;
+
+	if (!kai_apsta || ifp->ifidx != 0 || !dev || !dev_is_pci(dev))
+		return;
+	pdev = to_pci_dev(dev);
+	if (pdev->vendor != 0x14e4 || pdev->device != 0x4464 ||
+	    pdev->subsystem_vendor != 0x106b || pdev->subsystem_device != 0x07bf)
+		return;
+
+	ret = brcmf_fil_iovar_int_get(ifp, "apsta", &before);
+	pr_info("KAI_RSDB v4 apsta before ret=%d raw=0x%x\n", ret, before);
+	if (ret || before != 0)
+		return;
+
+	set_ret = brcmf_fil_iovar_int_set(ifp, "apsta", 1);
+	ret = brcmf_fil_iovar_int_get(ifp, "apsta", &after);
+	pr_info("KAI_RSDB v4 apsta set_ret=%d read_ret=%d raw=0x%x\n",
+		set_ret, ret, after);
+	if (set_ret || ret || after != 1)
+		pr_warn("KAI_RSDB v4 APSTA enable not confirmed; continuing existing initialization\n");
+}
+
+"""
+v4_once(anchor, helper + anchor)
+anchor = '\t/* set mpc */'
+v4_once(anchor, '\tkai_apsta_init(ifp);\n\n' + anchor)
+p.write_text(s)
+print("Instrumented opt-in v4 APSTA initialization in", p)

@@ -46,12 +46,16 @@ done
 broad="$tree/drivers/net/wireless/broadcom/brcm80211"
 cp "$broad/brcmfmac/fwil.c" "$W/fwil.original"
 cp "$broad/brcmfmac/cfg80211.c" "$W/cfg80211.original"
+cp "$broad/brcmfmac/common.c" "$W/common.original"
 python3 "$ROOT/research/instrument-rsdb.py" "$broad/brcmfmac"
 diff -u --label a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fwil.c "$W/fwil.original" \
     --label b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fwil.c "$broad/brcmfmac/fwil.c" \
     > "$OUT/rsdb-diagnostics.patch" || [[ $? = 1 ]]
 diff -u --label a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c "$W/cfg80211.original" \
     --label b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c "$broad/brcmfmac/cfg80211.c" \
+    >> "$OUT/rsdb-diagnostics.patch" || [[ $? = 1 ]]
+diff -u --label a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/common.c "$W/common.original" \
+    --label b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/common.c "$broad/brcmfmac/common.c" \
     >> "$OUT/rsdb-diagnostics.patch" || [[ $? = 1 ]]
 headers="/usr/src/kernels/$KVER"
 [[ -r "$headers/.config" ]]
@@ -67,5 +71,5 @@ done
 cp "$ROOT/research/rsdb-install.sh" "$OUT/"
 cp "$ROOT/research/installed-patch-hashes.txt" "$OUT/"
 cp "$ROOT/research/RSDB-build.md" "$OUT/README.md"
-printf 'kernel=%s\nupstream=%s\nrevision=3\n' "$KVER" "$UPSTREAM" > "$OUT/build-info.txt"
+printf 'kernel=%s\nupstream=%s\nrevision=4\n' "$KVER" "$UPSTREAM" > "$OUT/build-info.txt"
 (cd "$OUT" && sha256sum modules/*.ko.xz rsdb-install.sh rsdb-diagnostics.patch README.md build-info.txt installed-patch-hashes.txt > SHA256SUMS)
