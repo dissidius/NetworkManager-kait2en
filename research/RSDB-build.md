@@ -1,4 +1,4 @@
-# BCM4364 RSDB v4 — opt-in APSTA initialization
+# BCM4364 RSDB v5 — secondary AP lifecycle experiments
 
 Exact Fedora 45 kernel 7.3.6-300.fc45.x86_64; pinned KaiT2en commit
 fd6338bd7c12eb5fdebe9b08bcaa035cca6f586d; 27 patch hashes from the December 1 updated installation enforced. Compare the current installed patch set with this manifest before using the build; kernel upgrades can coincide with patch updates.
@@ -18,12 +18,12 @@ Verify SHA256SUMS and review generated patch before installation.
 
 Fresh installation only: sudo bash rsdb-install.sh install
 
-For an existing v3 installation (keep the original backup and exact v3 package):
+For an existing v4 installation (keep the original backup and exact v4 package):
 
-    sudo bash rsdb-install.sh upgrade-v3 /path/to/extracted/v3
+    sudo bash rsdb-install.sh upgrade-v4 /path/to/extracted/v4
     sudo reboot
 
-Rollback to v3 from the v4 package: sudo bash rsdb-install.sh rollback-v3. Existing rollback-v2 and original rollback remain available.
+Rollback to v4 from the v5 package: sudo bash rsdb-install.sh rollback-v4. Rollback-v3 remains available. Existing rollback-v2 and original rollback remain available.
 Original stock rollback remains available at the documented path below.
 
 Recreate ap0 after reboot if absent:
@@ -59,3 +59,11 @@ Default OFF (kai_apsta=N). Install, reboot normally, and confirm normal Wi-Fi. E
 Motivation: https://lists.openwall.net/netdev/2022/07/22/159 (CYW89359, different chipset; not an upstream-approved BCM4364 fix).
 
 V3 evidence: rsdb_mode and apsta read 0 at all six AP lifecycle snapshots. STA link loss before AP UP, after secondary configuration; STA link loss during AP DOWN sequence. v4 changes only initialization to test causality; no guarantee of independent channels. Test default-off and opt-in with identical WPA2 cross-band profile. Keep original v2 and stock snapshots intact; never overwrite them. Record actual AP client association and data transfer, not just channel readbacks.
+
+## V5 controlled experiments (December 2)
+
+V4 enabled APSTA on exact Apple BCM4364. Both phones completed WPA2 and DHCP in repeat test, but STA lost link, AP clients were unstable, and no internet was available until AP stopped. At start-before-up STA channel 1 and AP channel 36 were distinct; at start-exit both reported channel 36. APSTA remained 1, RSDB raw 0. Shutdown returned firmware -26 for SET_AP and -11 for DISASSOC; repeated interface validation -16. No proof of actual dual-radio operation. Tests were on different uplinks than v3. No private logs included.
+
+All modes default off. Use one-boot GRUB editing only. First validate default-off normal STA. Then compare on same uplink/BSSID, same AP channel/width/security with brcmfmac.kai_apsta=1 and no other flags. Extra bounded snapshots after UP, before SSID, after SSID. Next compare brcmfmac.kai_apsta=1 brcmfmac.kai_bss_start=1 (skip UP only, legacy SET_SSID). If needed, brcmfmac.kai_apsta=1 brcmfmac.kai_bss_start=2 (skip UP, BSS-specific ssid then bss enable). Separate shutdown experiment brcmfmac.kai_bss_stop=1 with APSTA enabled; combine with start mode 2 for scoped shutdown of scoped startup. Test one variable at a time; use normal reboot without args if network fails. Firmware may reject any command. A failed BSS disable returns error, no silent legacy reset fallback; reboot normally if needed. Firmware key handling, regulatory settings, AP mode selection, chanspec setting, and interface combination validation are unchanged. Existing shared MPC/ARP/ND handling retained; further investigation may be required. No rsdb_mode write or forced SCC. Hardware guard matches 14e4:4464/106b:07bf, secondary non-MBSS AP, RSDB feature, primary STA role, successful apsta=1 readback. Unsupported modes fall back to legacy and log effective mode. No private log publishing. Check sysfs kai_apsta, kai_bss_start and kai_bss_stop and KAI_RSDB v5 requested/effective logs. Prior snapshots untouched; v4-before-v5 verifies exact v4 package and installed modules. Build success is not runtime validation.
+
+Reference for lifecycle concept: https://lkml.rescloud.iu.edu/hypermail/linux/kernel/2207.2/08140.html (CYW89359, different firmware; experimental adaptation, not upstream approval).

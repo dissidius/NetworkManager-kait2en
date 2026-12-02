@@ -210,3 +210,143 @@ anchor = '\t/* set mpc */'
 v4_once(anchor, '\tkai_apsta_init(ifp);\n\n' + anchor)
 p.write_text(s)
 print("Instrumented opt-in v4 APSTA initialization in", p)
+
+
+# V5: retain the v4 initialization and add separate AP lifecycle experiments.
+p = p.parent / "cfg80211.c"
+s = p.read_text()
+if '#include <linux/pci.h>' not in s:
+    v4_once('#include <linux/module.h>', '#include <linux/module.h>\n#include <linux/pci.h>')
+
+helper = r"""
+/* Experimental secondary AP lifecycle on the exact Apple BCM4364 only.
+ * 0: legacy, 1: omit UP, 2: omit UP and activate using BSS-specific SSID/enable.
+ * Stop is separately selectable. No regulatory or interface validation bypass.
+ */
+static uint kai_bss_start;
+module_param(kai_bss_start, uint, 0444);
+MODULE_PARM_DESC(kai_bss_start, "BCM4364 APSTA secondary AP startup experiment (0=legacy, 1=no UP, 2=BSS activation)");
+static bool kai_bss_stop;
+module_param(kai_bss_stop, bool, 0444);
+MODULE_PARM_DESC(kai_bss_stop, "BCM4364 APSTA secondary AP BSS-specific shutdown experiment");
+
+static bool kai_v5_eligible(struct brcmf_if *ifp)
+{
+	struct device *dev = ifp->drvr->bus_if->dev;
+	struct pci_dev *pdev;
+	struct brcmf_if *sta;
+	u32 apsta = 0;
+	int ret;
+
+	if (!ifp->ifidx || !ifp->bsscfgidx ||
+	    ifp->vif->mbss || ifp->vif->wdev.iftype != NL80211_IFTYPE_AP ||
+	    !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_RSDB) ||
+	    !dev || !dev_is_pci(dev))
+		return false;
+	pdev = to_pci_dev(dev);
+	if (pdev->vendor != 0x14e4 || pdev->device != 0x4464 ||
+	    pdev->subsystem_vendor != 0x106b || pdev->subsystem_device != 0x07bf)
+		return false;
+	sta = ifp->drvr->iflist[0];
+	if (!sta || sta == ifp || !sta->vif ||
+	    sta->vif->wdev.iftype != NL80211_IFTYPE_STATION)
+		return false;
+	ret = brcmf_fil_iovar_int_get(sta, "apsta", &apsta);
+	pr_info("KAI_RSDB v5 eligibility if=%d ret=%d apsta=0x%x\n",
+		ifp->ifidx, ret, apsta);
+	return !ret && apsta == 1;
+}
+
+static int kai_v5_bss_enable(struct brcmf_if *ifp, bool enable)
+{
+	struct brcmf_fil_bss_enable_le req = {
+		.bsscfgidx = cpu_to_le32(ifp->bsscfgidx),
+		.enable = cpu_to_le32(enable),
+	};
+	int ret;
+
+	ret = brcmf_fil_iovar_data_set(ifp, "bss", &req, sizeof(req));
+	pr_info("KAI_RSDB v5 bss if=%d bss=%d enable=%d ret=%d\n",
+		ifp->ifidx, ifp->bsscfgidx, enable, ret);
+	return ret;
+}
+
+"""
+v4_once('/* KAI_RSDB v3: scalar firmware readbacks only; mode word is intentionally raw. */',
+        helper + '/* KAI_RSDB v3: scalar firmware readbacks only; mode word is intentionally raw. */')
+within(start, '\tbool closednet;', '\tbool closednet;\n\tunsigned int kai_mode = 0;\n\tbool kai_bss_attempted = false;')
+within(start, '\tkai_rsdb_snapshot(ifp, "start-entry");', r'''
+	kai_rsdb_snapshot(ifp, "start-entry");
+	if (kai_bss_start && kai_bss_start <= 2 && kai_v5_eligible(ifp))
+		kai_mode = kai_bss_start;
+	if (kai_bss_start)
+		pr_info("KAI_RSDB v5 start requested=%u effective=%u if=%d\n",
+			kai_bss_start, kai_mode, ifp->ifidx);''')
+within(start, '\t\terr = brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);', r'''
+		if (!kai_mode) {
+			err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
+		} else {
+			err = 0;
+			pr_info("KAI_RSDB v5 skipping legacy UP if=%d\n", ifp->ifidx);
+		}
+		kai_rsdb_snapshot(ifp, kai_mode ? "start-up-skipped" : "start-after-up");''')
+# The existing AP security and key configuration is kept verbatim.
+within(start, '\t\t/* create softap */\n\t\terr = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_SSID,\n\t\t\t\t\t     &join_params, sizeof(join_params));', r'''
+		/* Keep the legacy SET_SSID for mode 0/1; mode 2 uses the BSS
+		 * activation API already used by the driver's P2P GO path.
+		 */
+		kai_rsdb_snapshot(ifp, "start-before-ssid");
+		if (kai_mode == 2) {
+			err = brcmf_fil_bsscfg_data_set(ifp, "ssid", &ssid_le,
+						       sizeof(ssid_le));
+			kai_rsdb_snapshot(ifp, "start-after-bss-ssid");
+			if (err)
+				goto exit;
+			kai_bss_attempted = true;
+			err = kai_v5_bss_enable(ifp, true);
+			kai_rsdb_snapshot(ifp, "start-after-bss-enable");
+		} else {
+			err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_SSID,
+						     &join_params, sizeof(join_params));
+			kai_rsdb_snapshot(ifp, "start-after-ssid");
+		}''')
+within(start, '\nexit:\n', '\nexit:\n\tif (err && kai_bss_attempted)\n\t\t(void)kai_v5_bss_enable(ifp, false);\n')
+within(stop, '\tstruct brcmf_join_params join_params;', '\tstruct brcmf_join_params join_params;\n\tbool kai_stop = false;')
+within(stop, '\tkai_rsdb_snapshot(ifp, "stop-entry");', r'''
+	kai_rsdb_snapshot(ifp, "stop-entry");
+	if (kai_bss_stop && kai_v5_eligible(ifp))
+		kai_stop = true;
+	if (kai_bss_stop)
+		pr_info("KAI_RSDB v5 stop requested=1 effective=%d if=%d\n",
+			kai_stop, ifp->ifidx);''')
+# Keep the existing firmware-key cleanup, then disable only the secondary BSS.
+within(stop, '\t\t/* First BSS doesn\'t get a full reset */', r'''
+		if (kai_stop) {
+			err = kai_v5_bss_enable(ifp, false);
+			kai_rsdb_snapshot(ifp, "stop-after-bss-disable");
+			if (err) {
+				bphy_err(drvr, "KAI_RSDB v5 BSS disable failed %d\n", err);
+				return err;
+			}
+			brcmf_vif_clear_mgmt_ies(ifp->vif);
+			goto kai_stop_done;
+		}
+
+		/* First BSS doesn't get a full reset */''')
+within(stop, '\tbrcmf_set_mpc(ifp, 1);', 'kai_stop_done:\n\tbrcmf_set_mpc(ifp, 1);')
+# Observe rejected transitions; do not bypass cfg80211 combination checks.
+within("brcmf_cfg80211_change_iface",
+       '\t\tbphy_err(drvr, "iface validation failed: err=%d\\n", err);',
+       '\t\tbphy_err(drvr, "iface validation failed: err=%d\\n", err);\n'
+       '\t\tif (kai_bss_start || kai_bss_stop)\n'
+       '\t\t\tpr_info("KAI_RSDB v5 iface validation if=%d bss=%d from=%d to=%d err=%d\\n",\n'
+       '\t\t\t\tifp->ifidx, ifp->bsscfgidx, vif->wdev.iftype, type, err);')
+# change_iface occurs earlier than start_ap; move module declarations to top
+# so the diagnostic references are in scope.
+a = s.index("static uint kai_bss_start;")
+b = s.index("\nstatic bool kai_v5_eligible", a)
+params = s[a:b]
+s = s[:a] + s[b:]
+v4_once('#include <linux/module.h>', '#include <linux/module.h>\n' + params + '\n')
+p.write_text(s)
+print("Instrumented v5 AP lifecycle modes and additional checkpoints in", p)
