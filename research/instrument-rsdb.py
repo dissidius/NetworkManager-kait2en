@@ -420,3 +420,75 @@ within("brcmf_msgbuf_query_dcmd",
        '\t\t\tifidx, len, (unsigned int)msgbuf->ioctl_resp_ret_len, *fwerr);')
 p.write_text(s)
 print("Instrumented v6 opt-in RSDB read and exact PCIe response length in", p)
+
+
+# V7: single opt-in preinit write, based on vendor wl_config_t.
+# Do not change radio up/down state or retry a rejected request.
+p = p.parent / "common.c"
+s = p.read_text()
+helper = r"""
+static int kai_rsdb_mode = -2;
+module_param(kai_rsdb_mode, int, 0444);
+MODULE_PARM_DESC(kai_rsdb_mode, "Experimental BCM4364 RSDB config (-2 untouched, -1 auto, 0 off, 1 on)");
+
+static void kai_rsdb_mode_init(struct brcmf_if *ifp)
+{
+	struct device *dev = ifp->drvr->bus_if->dev;
+	struct pci_dev *pdev;
+	__le32 before[2] = { 0, 0 }, after[2] = { 0, 0 };
+	__le32 req[2] = { 0, 0 };
+	int ret, set_ret;
+
+	if (kai_rsdb_mode == -2)
+		return;
+	if (kai_rsdb_mode < -1 || kai_rsdb_mode > 1) {
+		pr_warn("KAI_RSDB v7 invalid requested mode=%d; no write\n",
+			kai_rsdb_mode);
+		return;
+	}
+	if (!kai_rsdb_probe || !kai_apsta || ifp->ifidx != 0 ||
+	    !dev || !dev_is_pci(dev))
+		return;
+	pdev = to_pci_dev(dev);
+	if (pdev->vendor != 0x14e4 || pdev->device != 0x4464 ||
+	    pdev->subsystem_vendor != 0x106b || pdev->subsystem_device != 0x07bf)
+		return;
+
+	/* Require the observed V6 baseline and confirmed APSTA before writing. */
+	{
+		u32 apsta = 0;
+
+		ret = brcmf_fil_iovar_int_get(ifp, "apsta", &apsta);
+		if (ret || apsta != 1) {
+			pr_warn("KAI_RSDB v7 skip: APSTA ret=%d raw=0x%x\n", ret, apsta);
+			return;
+		}
+	}
+	ret = brcmf_fil_iovar_data_get(ifp, "rsdb_mode", before, sizeof(before));
+	pr_info("KAI_RSDB v7 before requested=%d ret=%d word0=0x%08x word1=0x%08x\n",
+		kai_rsdb_mode, ret, le32_to_cpu(before[0]), le32_to_cpu(before[1]));
+	if (ret || le32_to_cpu(before[0]) != 0 || le32_to_cpu(before[1]) != 1) {
+		pr_warn("KAI_RSDB v7 skip: prewrite baseline differs from V6\n");
+		return;
+	}
+
+	/* Vendor SET passes config and a zero-initialized status word.
+	 * Apple ABI remains experimental; never copy returned status into SET.
+	 */
+	req[0] = cpu_to_le32((u32)kai_rsdb_mode);
+	set_ret = brcmf_fil_iovar_data_set(ifp, "rsdb_mode", req, sizeof(req));
+	ret = brcmf_fil_iovar_data_get(ifp, "rsdb_mode", after, sizeof(after));
+	pr_info("KAI_RSDB v7 requested=%d set_ret=%d read_ret=%d word0=0x%08x word1=0x%08x\n",
+		kai_rsdb_mode, set_ret, ret, le32_to_cpu(after[0]), le32_to_cpu(after[1]));
+	if (set_ret || ret)
+		pr_warn("KAI_RSDB v7 request not confirmed; no retry, continuing normal initialization\n");
+	else if (le32_to_cpu(after[0]) != (u32)kai_rsdb_mode)
+		pr_warn("KAI_RSDB v7 readback differs from request; no retry\n");
+}
+
+"""
+v4_once('int brcmf_c_preinit_dcmds(struct brcmf_if *ifp)', helper + 'int brcmf_c_preinit_dcmds(struct brcmf_if *ifp)')
+v4_once('\tkai_rsdb_probe_state(ifp, "preinit-after-apsta");',
+        '\tkai_rsdb_probe_state(ifp, "preinit-after-apsta");\n\tkai_rsdb_mode_init(ifp);\n\tif (kai_rsdb_mode != -2)\n\t\tkai_rsdb_probe_state(ifp, "preinit-after-mode");')
+p.write_text(s)
+print("Instrumented V7 opt-in RSDB mode request in", p)

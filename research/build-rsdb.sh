@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KVER=7.3.6-300.fc45.x86_64
 VER=7.3.6
 REL=300.fc45
-UPSTREAM=fd6338bd7c12eb5fdebe9b08bcaa035cca6f586d
+UPSTREAM=7556552a9c4188f774b517f9da2e75dfd4abb803
 KOJI="https://kojipkgs.fedoraproject.org/packages/kernel/$VER/$REL"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
@@ -81,5 +81,5 @@ done
 cp "$ROOT/research/rsdb-install.sh" "$OUT/"
 cp "$ROOT/research/installed-patch-hashes.txt" "$OUT/"
 cp "$ROOT/research/RSDB-build.md" "$OUT/README.md"
-printf 'kernel=%s\nupstream=%s\nrevision=6\n' "$KVER" "$UPSTREAM" > "$OUT/build-info.txt"
+printf 'kernel=%s\nupstream=%s\nrevision=7\n' "$KVER" "$UPSTREAM" > "$OUT/build-info.txt"
 (cd "$OUT" && sha256sum modules/*.ko.xz rsdb-install.sh rsdb-diagnostics.patch README.md build-info.txt installed-patch-hashes.txt > SHA256SUMS)

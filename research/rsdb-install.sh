@@ -136,6 +136,37 @@ upgrade-v5)
     trap - ERR
     echo "v6 installed; reboot with fallback available. Original backup preserved at $BACKUP."
     ;;
+upgrade-v6)
+    # Never overwrite the original offline rollback. Require an exact v6 input.
+    (cd "$DIR" && sha256sum -c SHA256SUMS)
+    PATCHDIR=/usr/local/libexec/kait2en/wireless/patches
+    (cd "$PATCHDIR" && sha256sum -- *.patch | cut -d " " -f 1) | diff -u "$DIR/installed-patch-hashes.txt" -
+    [[ -n "${2:-}" && -d "$2/modules" ]]
+    PREV="$(cd "$2" && pwd)"
+    (cd "$PREV" && sha256sum -c SHA256SUMS)
+    grep -Fxq "revision=6" "$PREV/build-info.txt"
+    [[ -f "$BACKUP/rollback.sh" ]]
+    (cd "$BACKUP" && sha256sum -c SHA256SUMS)
+    SNAP="$BACKUP/v6-before-v7"
+    [[ ! -e "$SNAP" ]] || { echo "v6 snapshot already exists; refusing overwrite"; exit 1; }
+    for m in "${modules[@]}"; do
+        cmp -s "$PREV/modules/$m.ko.xz" "$TARGET/$m.ko.xz"
+        [[ "$(modinfo -F vermagic "$DIR/modules/$m.ko.xz")" = "$KVER "* ]]
+    done
+    mkdir "$SNAP"
+    for m in "${modules[@]}"; do
+        cp -p "$TARGET/$m.ko.xz" "$SNAP/"
+    done
+    (cd "$SNAP" && sha256sum *.ko.xz > SHA256SUMS)
+    trap 'echo "Upgrade failed; restoring v6" >&2; restore_from "$SNAP" || echo "Use original offline rollback" >&2' ERR
+    for m in "${modules[@]}"; do
+        install -m644 "$DIR/modules/$m.ko.xz" "$TARGET/$m.ko.xz"
+    done
+    depmod -a "$KVER"
+    dracut --force "/boot/initramfs-$KVER.img" "$KVER"
+    trap - ERR
+    echo "v7 installed; reboot with fallback available. Original backup preserved at $BACKUP."
+    ;;
 rollback-v2)
     SNAP="$BACKUP/v2-before-v3"
     (cd "$SNAP" && sha256sum -c SHA256SUMS)
@@ -160,10 +191,16 @@ rollback-v5)
     restore_from "$SNAP"
     echo "v5 restored. Reboot."
     ;;
+rollback-v6)
+    SNAP="$BACKUP/v6-before-v7"
+    (cd "$SNAP" && sha256sum -c SHA256SUMS)
+    restore_from "$SNAP"
+    echo "v6 restored. Reboot."
+    ;;
 rollback)
     (cd "$BACKUP" && sha256sum -c SHA256SUMS)
     restore
     echo "Original modules restored. Reboot. Backup retained at $BACKUP."
     ;;
-*) echo "Usage: $0 install|upgrade-v3 /path/to/v3|upgrade-v4 /path/to/v4|upgrade-v5 /path/to/v5|rollback-v5|rollback-v2|rollback-v3|rollback-v4|rollback"; exit 2;;
+*) echo "Usage: $0 install|upgrade-v3 /path/to/v3|upgrade-v4 /path/to/v4|upgrade-v5 /path/to/v5|rollback-v5|upgrade-v6 /path/to/v6|rollback-v6|rollback-v2|rollback-v3|rollback-v4|rollback"; exit 2;;
 esac

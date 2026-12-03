@@ -1,7 +1,7 @@
-# BCM4364 RSDB v6 — firmware mode ABI diagnostics
+# BCM4364 RSDB v7 — opt-in firmware mode request
 
 Exact Fedora 45 kernel 7.3.6-300.fc45.x86_64; pinned KaiT2en commit
-fd6338bd7c12eb5fdebe9b08bcaa035cca6f586d; 27 patch hashes from the December 1 updated installation enforced. Compare the current installed patch set with this manifest before using the build; kernel upgrades can coincide with patch updates.
+7556552a9c4188f774b517f9da2e75dfd4abb803; 27 patch hashes from the December 1 updated installation enforced. Compare the current installed patch set with this manifest before using the build; kernel upgrades can coincide with patch updates.
 Source RPM + kernel-devel from Fedora Koji. Diagnostic changes only:
 allowlisted lifecycle firmware command and IOVAR status logging; scalar
 chanspec/apsta/rsdb_mode raw words when exactly 4 bytes. RSDB mode ABI is not assumed.
@@ -88,3 +88,22 @@ Verify kai_rsdb_probe=Y, normal Wi-Fi, and remove persistent flag immediately (a
     sudo grubby --update-kernel="/boot/vmlinuz-$(uname -r)" --remove-args="brcmfmac.kai_rsdb_probe=1"
     sudo journalctl -k -b --no-pager | grep 'KAI_RSDB v6'
 Only after normal probe is validated, repeat with APSTA and same cross-band profile, keeping autoconnect enabled. No explicit RSDB write until actual response length and interpretation are examined. Build success is not hardware validation.
+
+
+## V7 controlled configuration experiment (December 3)
+
+Upstream synchronized to 7556552a9c4188f774b517f9da2e75dfd4abb803: compare against fd6338b shows two commits changing installer/docs only, not wireless patches. Build still enforces the same 27 hashes and exact Fedora 7.3.6-300.fc45.x86_64. If Fedora upgrade changes kernel, do not install this artifact; rebuild for the new exact kernel. If KaiT2en replaces V6 modules, exact-v6 upgrade will refuse; verify installed baseline before choosing a different installation path.
+
+V6 A/B/C: all extended preinit and lifecycle reads returned (0,1); APSTA write changed 0 to 1 but neither word changed. Channel readbacks diverged until BSS enable then STA readback matched AP channel 36; 0% pre/post packet loss, 100% during AP. No independent-channel traffic demonstrated. Transport reply_len matched request_len; it does not prove exact structure size or physical radio state. No personal logs included.
+
+Vendor reference: https://github.com/StreamUnlimited/broadcom-bcmdhd-4359/blob/master/include/wlioctl.h (wl_config_t config/status u32, auto=-1, off=0, on=1; auto mask also defined). https://github.com/StreamUnlimited/broadcom-bcmdhd-4359/blob/master/dhd_config.c (dhd_conf_rsdb_mode uses config and zero status, calls helper with down=true). V7 deliberately does NOT add DOWN/UP: if rejected, stop and assess separately. Apple ABI is not verified; request/readback does not prove active RSDB. Do not infer that word1=1 means physical concurrency.
+
+New read-only module parameter kai_rsdb_mode defaults to -2 (no write); -1, 0, 1 are allowed experimental requests. Requires kai_rsdb_probe=1 and kai_apsta=1, matching exact PCI/subsystem, primary ifidx 0, confirmed APSTA=1 and exact V6 baseline (0,1) readback. One eight-byte little-endian SET per preinit, config requested and status zero. Immediate readback and existing lifecycle diagnostics; no retry, no global DOWN/UP, no regulatory or security changes. Failed or differing readback logged, normal initialization continues. Reboot without args to recover; fallback kernel/rescue available. No persistent firmware/NVRAM edits intended; runtime effects remain untested.
+
+Upgrade from exact installed V6:
+    sudo bash rsdb-install.sh upgrade-v6 /path/to/extracted/v6
+    sudo reboot
+Rollback to V6:
+    sudo bash rsdb-install.sh rollback-v6
+    sudo reboot
+Prior backups preserved. Validate normal boot with mode=-2 before testing. First experiment request 1, with probe and APSTA enabled, no BSS mode flags initially; capture full boot logs and verify before AP activation. Remove boot args immediately after boot. If set/read fails or unexpected state, do not activate AP. If accepted, compare same cross-band profile and client traffic against V6; separate BSS lifecycle options as needed. Test auto (-1) separately only after evaluating first experiment.
