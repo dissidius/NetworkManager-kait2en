@@ -1,0 +1,41 @@
+name: Fedora 45 RSDB V8 diagnostics
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/mcc]
+    paths:
+      - 'research/instrument-rsdb-v8.py'
+      - 'research/build-rsdb-v8.sh'
+      - 'research/rsdb-install-v8.sh'
+      - 'research/RSDB-v8-build.md'
+      - '.github/workflows/build-rsdb-v8.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact patched Wi-Fi modules V8
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p out
+          bash research/build-rsdb-v8.sh 2>&1 | tee out/build.log
+          grep -Fx 'revision=8' out/build-info.txt
+          modinfo -p out/modules/brcmfmac.ko.xz | grep '^kai_rsdb_down:'
+          (cd out && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: fedora45-rsdb-mode-v8-7.3.6-300
+          path: out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rsdb-v8-build-failure-log
+          path: out/build.log
