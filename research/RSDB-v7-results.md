@@ -1,0 +1,15 @@
+# RSDB V7 hardware results — 2026-12-03
+
+Kernel 7.3.6-300.fc45.x86_64, KaiT2en 7556552a9c4188f774b517f9da2e75dfd4abb803, BCM4364 firmware 9.30.514.0.32.5.94 (FWID 01-68d7ff80). V7 driver commit 5d5831c0250d92bbc07640c6d9c6427b0e70761e. Updated-baseline installer commit e4fbbf6e62c22624a77b987f6efa5c5a110f0458 passed local installation checks. No personal logs or identifiers included.
+
+- A: default -2, normal STA connectivity, 10/10 internet ping responses.
+- B: APSTA 0 -> 1; mode 1 SET and GET returned 0 but raw words remained (0,1). 15/15 internet ping responses.
+- D: automatic -1 accepted; readback (0xffffffff,1), corroborated by scalar GET. 28/30 internet ping responses. This confirms configuration readback, not physical RSDB.
+- E: automatic mode, legacy start/stop; secondary AP channel 36/80 MHz with authorized client. STA channel query changed from channel 6 to AP chanspec after SET_SSID; 0/30 internet ping responses during AP. Firmware trap during teardown; recovery recreated STA interface.
+- F: automatic mode, BSS start=2, BSS stop=1. BSS-specific SSID set leaves STA raw chanspec 0x1006; BSS enable returned 0 at monotonic 200.120371, STA chanspec 0xe02a at 200.123269 (2.898 ms later). AP also 0xe02a. Two authorized clients; STA internet 0/45 versus 10/10 before AP. Gateway did not answer ICMP even before AP, so gateway ping is not a valid standalone success metric. Host-unreachable errors during AP; STA link-down event at 211.595094. BSS disable returned 0 at 248.447450; stop exit at 248.456043; repeated AP-to-managed validation EBUSY; firmware crash at 249.323096 (875.646 ms after disable return). AXI timeout CoreID 135, TRAP 4 pc 77b4a lr 5865b, same signature as E. STA interface recreated, internet 15/15 after recovery. The interface validation failures precede the crash but causality is not established.
+
+## Next research gate
+
+Do not repeat E/F or treat automatic configuration as operational RSDB. Both AP activation paths cause convergence of channel readbacks and total STA traffic loss; physical radio state is not established by chanspec alone. BSS-specific teardown does not prevent the crash. Preserve V7 and both offline recovery paths. Reboot with all experimental flags absent for normal use.
+
+Reference driver https://github.com/StreamUnlimited/broadcom-bcmdhd-4359/blob/master/dhd_config.c: dhd_conf_rsdb_mode passes two-word config/status with down=TRUE; helper executes WLC_DOWN before SET and does not itself issue WLC_UP. Header https://github.com/StreamUnlimited/broadcom-bcmdhd-4359/blob/master/include/wlioctl.h documents config auto=-1/off=0/on=1 and status disabled/enabled. These are related vendor sources, not verified Apple firmware ABI. Candidate V8 should examine exact Fedora/KaiT2en preinit ordering, firmware state before mode SET, and secondary interface removal/role transitions; no live DOWN/UP on an associated station, no regulatory or cfg80211 validation bypass. Any opt-in sequence requires guarded initialization-only testing and independent recovery before AP activation. No V8 driver code or build is implied by this record.
