@@ -14,7 +14,7 @@ def once(s, old, new):
 
 p = root / "cfg80211.c"
 s = p.read_text()
-s = once(s, '#define WL_INTERFACE_MAC_USE\t\t0x2', r'''#define WL_INTERFACE_MAC_USE		0x2
+s = once(s, '#include <linux/module.h>', r'''#include <linux/module.h>
 /* Broadcom vendor wlioctl.h: bit 2 enables optional wlc_index. */
 #define KAI_V10_WLC_INDEX_USE		0x4
 static int kai_ap_wlc_index = -1;
