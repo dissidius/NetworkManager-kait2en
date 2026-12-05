@@ -1,0 +1,7 @@
+# V10 Test C — 2026-12-05
+
+Kernel 7.3.6-300.fc45.x86_64, firmware 01-68d7ff80. APSTA/probe/BSS stop enabled, legacy start, RSDB mode -2, core request 1, in-band host advertisement omitted. Preflight APSTA readback 1, RSDB raw words (0,1), host cap 0x1407. STA channel 2/20 MHz, ifindex 2. Baseline gateway 5/5 average 6.822 ms.
+
+At 250.026244 firmware request v3 len=28, wire_len=0 fixed_len=0 flags=0x6 iftype=1 wlc_index=1 explicit=1; at 250.028075 return 0, raw prefix 696e7465 (not interpretable as actual core assignment). Linux creation returned 0, AP ifindex 4, initial down state, reported channel 34/20 MHz (0xd022), STA channel 2 (0x1002). No AP activation or SSID configured. All ten observation probes received, mean 22.4628 ms, max 121.943 ms. Continuous monitor interim 89/92, 10.639 ms average, losses seq 5,11,21; subsequent seq 93 received. AP-to-managed EBUSY still observed. Interface removal at 262.653052 ret=0, STA channel and ifindex retained. Recovery gateway 15/15 plus one duplicate, avg 15.122 ms; internet 15/15 avg 57.784 ms. No observed firmware trap or primary link-down in supplied full kernel log. No unique network identifiers or credentials stored.
+
+Creation-only acceptance does not establish physical core assignment or cross-band operation. Next: controlled cross-band activation on permitted indoor channel 36 with otherwise identical parameters; compare STA readback at SET_SSID against V9 D. Stop on migration, disassociation or sustained gateway failures; no retries or forced teardown. Preserve known SCC fallback.
