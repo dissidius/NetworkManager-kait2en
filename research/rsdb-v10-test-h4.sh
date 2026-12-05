@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# V10 H4: native in-band baseline, RSDB probe disabled; matched H1 workload and SSID.
+set -Eeuo pipefail
+export LC_ALL=C
+[[ $EUID == 0 && -n ${SUDO_UID:-} ]] || { echo "Run using sudo from normal user"; exit 1; }
+OUT="${1:?pass output directory}"
+STA=wlp5s0
+AP=ap0
+CASE=H4
+DS=N; CAP=0x3407; ADV=1; STATE_EXPECT=1
+# Reuse H1 SSID/profile to avoid adding a deliberate network identity variable.
+PROFILE=Hotspot-V10-H1
+SSID=RengokuZ-V10-H1
+MONITOR="$OUT/gateway.txt"
+[[ -d "$OUT" && -f "$MONITOR" && ! -L "$MONITOR" && $(stat -c %u "$OUT") == "$SUDO_UID" && $(stat -c %u "$MONITOR") == "$SUDO_UID" ]] || { echo "Use a fresh user-owned directory and gateway.txt"; exit 1; }
+IPERF_LOG="$OUT/iperf-server.txt"
+[[ -f "$IPERF_LOG" && ! -L "$IPERF_LOG" && $(stat -c %u "$IPERF_LOG") == "$SUDO_UID" ]] || { echo "Precreate user-owned iperf-server.txt"; exit 1; }
+for cmd in iperf3 setpriv python3; do command -v "$cmd" >/dev/null || { echo "Missing $cmd"; exit 1; }; done
+SERVER_PID=""
+FW_ZONE=""
+RULES=()
+START=$(date +%s)
+echo "=== V10 $CASE HOME LOCAL LINK ==="
+date
+[[ $(uname -r) == 7.3.6-300.fc45.x86_64 ]] || exit 1
+for pair in kai_apsta:Y kai_ap_wlc_index:1 kai_bss_start:0 kai_bss_stop:Y kai_disable_inband_ds:"$DS" kai_rsdb_down:N kai_rsdb_mode:-2 kai_rsdb_probe:N; do
+    p=${pair%%:*}; expected=${pair#*:}
+    actual=$(cat "/sys/module/brcmfmac/parameters/$p")
+    echo "$p=$actual (expected $expected)"
+    [[ "$actual" == "$expected" ]] || exit 1
+done
+channel() { iw dev "$1" info | awk '$1=="channel" {print $2; exit}'; }
+STA_INDEX=$(cat "/sys/class/net/$STA/ifindex")
+GW=$(ip -4 route show default dev "$STA" | awk 'NR==1 {print $3}')
+[[ $(channel "$STA") == 9 && -n "$GW" ]] || { echo "STOP: unexpected STA configuration"; exit 1; }
+STA_INFO=$(iw dev "$STA" info)
+grep -Eq 'channel 9 \(2452 MHz\), width: 20 MHz' <<< "$STA_INFO" || { echo "STOP: STA width/channel changed"; exit 1; }
+iw dev "$STA" get power_save | grep -F 'Power save: on' || { echo "STOP: STA power save differs"; exit 1; }
+grep -F '[powersave]' /sys/module/pcie_aspm/parameters/policy || { echo "STOP: ASPM differs"; exit 1; }
+BOOTLOG=$(journalctl -k -b --no-pager)
+grep -F 'FWID 01-68d7ff80' <<< "$BOOTLOG" | tail -n 1
+NEG=$(grep -F 'KAI_RSDB v9 inband' <<< "$BOOTLOG" | tail -n 1)
+echo "$NEG"
+[[ "$NEG" == *"host_advertised=$ADV host_cap=$CAP state=$STATE_EXPECT"* ]] || { echo "STOP: unexpected in-band negotiation"; exit 1; }
+unset BOOTLOG
+echo "=== REGULATORY PREFLIGHT ==="
+REGDOM=$(iw reg get)
+echo "$REGDOM"
+grep -Eq '^country AL:' <<< "$REGDOM" || { echo "STOP: set actual Albanian regulatory domain first"; exit 1; }
+REG=$(iw phy phy0 info | awk '$1=="*" && $4=="[36]" {print; exit}')
+echo "$REG"
+[[ -n "$REG" ]] && ! grep -Eiq 'disabled|no IR|radar detection' <<< "$REG" || { echo "STOP: channel 36 unavailable"; exit 1; }
+if iw dev "$AP" info >/dev/null 2>&1 || nmcli connection show "$PROFILE" >/dev/null 2>&1; then
+    echo "STOP: existing interface or profile"; exit 1
+fi
+PSK="${2:?pass temporary hotspot password as second argument}"
+[[ ${#PSK} -ge 8 && ${#PSK} -le 63 ]] || { echo "Invalid passphrase length"; exit 1; }
+iw dev
+iw dev "$STA" link
+ping -I "$STA" -c 10 -W 1 "$GW" || { echo "STOP: upstream gateway unreachable"; exit 1; }
+ping -I "$STA" -c 10 -W 2 1.1.1.1 || echo "WARN: internet baseline failed; local test independent"
+echo "=== POWER BASELINE ==="
+for f in /sys/class/power_supply/*/online; do [[ ! -r "$f" ]] || printf '%s: %s\n' "$f" "$(cat "$f")"; done
+command -v tuned-adm >/dev/null && tuned-adm active || true
+if command -v kai-power >/dev/null; then echo "kai-power available; unchanged"; fi
+ping -D -O -n -I "$STA" -i 0.5 -w 900 "$GW" > "$MONITOR" 2>&1 &
+MON_PID=$!
+cleanup() {
+    RC=$?
+    trap - EXIT
+    set +e
+    echo "=== SHUTDOWN ==="; date --iso-8601=ns
+    echo "Test exit status: $RC"
+    if [[ -n "$SERVER_PID" ]]; then
+        kill -TERM "$SERVER_PID" 2>/dev/null
+        wait "$SERVER_PID" 2>/dev/null
+    fi
+    for rule in "${RULES[@]}"; do
+        firewall-cmd --zone="$FW_ZONE" --remove-rich-rule="$rule"
+    done
+    ACTIVE=$(nmcli -t -f DEVICE connection show --active)
+    if grep -Fxq "$AP" <<< "$ACTIVE"; then
+        nmcli --wait 15 connection down "$PROFILE"
+    fi
+    if ACTIVE=$(nmcli -t -f DEVICE connection show --active) && ! grep -Fxq "$AP" <<< "$ACTIVE"; then
+        if iw dev "$AP" info >/dev/null 2>&1; then
+            iw dev "$AP" del
+            echo "AP removal return: $?"
+        fi
+        if nmcli connection show "$PROFILE" >/dev/null 2>&1; then
+            nmcli connection delete "$PROFILE"
+        fi
+    else
+        echo "WARNING: AP active or state unknown; no forced removal"
+    fi
+    sleep 15
+    echo "=== RECOVERY ==="
+    iw dev; iw dev "$STA" link; nmcli device status
+    echo "Original STA index: $STA_INDEX"
+    echo "Current STA index: $(cat "/sys/class/net/$STA/ifindex")"
+    ping -I "$STA" -c 15 -W 1 "$GW"
+    ping -I "$STA" -c 15 -W 2 1.1.1.1
+    kill -INT "$MON_PID" 2>/dev/null
+    for _ in {1..10}; do
+        kill -0 "$MON_PID" 2>/dev/null || break
+        sleep 0.2
+    done
+    kill -TERM "$MON_PID" 2>/dev/null
+    wait "$MON_PID" 2>/dev/null
+    echo "=== CONTINUOUS GATEWAY MONITOR ==="; cat "$MONITOR"
+    echo "=== TEST KERNEL LOG ==="
+    journalctl -k -b --since "@$START" -o short-monotonic --no-pager
+    echo "=== NETWORKMANAGER LOG ==="
+    journalctl -u NetworkManager -b --since "@$START" --no-pager
+    exit "$RC"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+echo "=== CREATE AP ON CORE 1 ==="
+iw dev "$STA" interface add "$AP" type __ap
+nmcli device set "$AP" managed yes
+echo "=== WAIT FOR NETWORKMANAGER READINESS ==="
+READY=0
+for _ in {1..40}; do
+    STATE=$(nmcli -g GENERAL.STATE device show "$AP" 2>/dev/null || true)
+    printf '%s state=%s\n' "$(date --iso-8601=ns)" "$STATE"
+    if [[ "$STATE" == "30 (disconnected)" ]]; then READY=1; break; fi
+    sleep 0.5
+done
+[[ "$READY" == 1 ]] || { echo "STOP: AP did not become available"; exit 1; }
+iw dev
+[[ $(channel "$STA") == 9 && $(cat "/sys/class/net/$STA/ifindex") == "$STA_INDEX" ]] || exit 1
+nmcli connection add type wifi ifname "$AP" con-name "$PROFILE" ssid "$SSID" \
+    connection.autoconnect no 802-11-wireless.mode ap 802-11-wireless.band a \
+    802-11-wireless.channel 36 802-11-wireless.channel-width 20 wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
+    ipv4.method shared ipv6.method disabled
+unset PSK
+echo "=== ACTIVATE HOTSPOT ==="
+nmcli --wait 20 connection up "$PROFILE" ifname "$AP"
+AP_INFO=$(iw dev "$AP" info)
+echo "$AP_INFO"
+grep -Eq 'channel 36 \(5180 MHz\), width: 20 MHz' <<< "$AP_INFO" || { echo "STOP: AP width/channel mismatch"; exit 1; }
+AP_CIDR=$(ip -4 -o addr show dev "$AP" scope global | awk 'NR==1 {print $4}')
+[[ -n "$AP_CIDR" ]] || { echo "STOP: no AP IPv4 address"; exit 1; }
+AP_IP=${AP_CIDR%/*}
+AP_NET=$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$AP_CIDR")
+if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    FW_ZONE=$(firewall-cmd --get-zone-of-interface="$AP" 2>/dev/null || true)
+    if [[ -z "$FW_ZONE" || "$FW_ZONE" == "no zone" ]]; then
+        FW_ZONE=$(firewall-cmd --get-default-zone)
+    fi
+    for proto in tcp udp; do
+        rule="rule family=\"ipv4\" source address=\"$AP_NET\" destination address=\"$AP_IP\" port port=\"5201\" protocol=\"$proto\" accept"
+        if ! firewall-cmd --zone="$FW_ZONE" --query-rich-rule="$rule" >/dev/null 2>&1; then
+            firewall-cmd --zone="$FW_ZONE" --add-rich-rule="$rule" --timeout=900
+            RULES+=("$rule")
+        fi
+    done
+fi
+setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups \
+    iperf3 -s -B "$AP_IP" -p 5201 --forceflush --timestamps > "$IPERF_LOG" 2>&1 &
+SERVER_PID=$!
+sleep 1
+kill -0 "$SERVER_PID" || { cat "$IPERF_LOG"; exit 1; }
+echo "=== CONNECT YOUR PHONE: $SSID ==="
+echo "IPERF3 SERVER: $AP_IP port 5201"
+echo "Local test window: 8 minutes. Run phone benchmark now."
+echo "Use only on authorized indoor network; temporary firewall rules expire."
+FAILS=0
+SAMPLE=0
+SECONDS=0
+while (( SECONDS < 480 )); do
+    SAMPLE=$((SAMPLE+1))
+    echo "=== SAMPLE $SAMPLE | ELAPSED ${SECONDS}s ==="; date --iso-8601=ns
+    LINK=$(iw dev "$STA" link 2>&1)
+    echo "$LINK"
+    AP_INFO=$(iw dev "$AP" info)
+    echo "$AP_INFO"
+    grep -Eq 'channel 36 \(5180 MHz\), width: 20 MHz' <<< "$AP_INFO" || { echo "STOP: AP width/channel changed"; exit 1; }
+    [[ $(channel "$STA") == 9 && $(channel "$AP") == 36 ]] || { echo "STOP: channel migration"; exit 1; }
+    grep -q '^Connected to' <<< "$LINK" || { echo "STOP: STA disconnected"; exit 1; }
+    [[ $(cat "/sys/class/net/$STA/ifindex") == "$STA_INDEX" ]] || { echo "STOP: STA recreated"; exit 1; }
+    if ping -I "$STA" -c 1 -W 1 "$GW"; then FAILS=0; else FAILS=$((FAILS+1)); fi
+    (( FAILS < 3 )) || { echo "STOP: three consecutive gateway failures"; exit 1; }
+    if (( SAMPLE % 6 == 0 )); then ping -I "$STA" -c 3 -W 1 1.1.1.1 || true; uptime; fi
+    iw dev "$AP" station dump
+    sleep 5
+done
+echo "=== LOCAL LINK TEST WINDOW COMPLETED ==="
