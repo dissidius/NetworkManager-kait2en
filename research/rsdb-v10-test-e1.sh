@@ -33,8 +33,7 @@ echo "$REG"
 if iw dev "$AP" info >/dev/null 2>&1 || nmcli connection show "$PROFILE" >/dev/null 2>&1; then
     echo "STOP: existing interface or profile"; exit 1
 fi
-read -rsp "Temporary hotspot password: " PSK </dev/tty
-echo
+PSK="${2:?pass temporary hotspot password as second argument}"
 [[ ${#PSK} -ge 8 && ${#PSK} -le 63 ]] || { echo "Invalid passphrase length"; exit 1; }
 iw dev
 iw dev "$STA" link
