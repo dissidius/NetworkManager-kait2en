@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # H24M: first guarded 2.4 GHz MCC test using explicit WLC index 1.
-# One creation, idle ping gate, UDP 5M each direction 10s; retain diagnostic early abort.
+# One creation, idle ping gate, UDP 20M each direction 15s; retain diagnostic early abort.
 set -Eeuo pipefail
 export LC_ALL=C
 [[ $EUID == 0 && -n ${SUDO_UID:-} ]] || { echo "Run using sudo from normal user"; exit 1; }
@@ -333,9 +333,9 @@ grep -Fxq H24M_COMPLETION_READY "$DONE_LOG" || { echo "STOP: completion listener
         [[ "$AP_IP" == "10.42.0.1" ]] || { echo "STOP: unexpected AP IP $AP_IP"; exit 1; }
         echo "=== CONNECT YOUR PHONE: $SSID ==="
         echo "IPERF3 SERVER: $AP_IP port 5201"
-        echo "Run gated 5 Mbps phone diagnostic now; completion timeout 90s."
+        echo "Run gated 20 Mbps phone qualification now; completion timeout 120s."
         SECONDS=0
-        while (( SECONDS < 90 )); do
+        while (( SECONDS < 120 )); do
             check_active
             kill -0 "$SERVER_PID" && kill -0 "$DONE_PID" || exit 1
             if grep -Fxq H24M_PHONE_ABORT "$DONE_LOG"; then
