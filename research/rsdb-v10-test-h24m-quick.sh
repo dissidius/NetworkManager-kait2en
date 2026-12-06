@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+# H24M: first guarded 2.4 GHz MCC test using explicit WLC index 1.
+# One creation, idle ping gate, UDP 5M each direction 10s; retain diagnostic early abort.
+set -Eeuo pipefail
+export LC_ALL=C
+[[ $EUID == 0 && -n ${SUDO_UID:-} ]] || { echo "Run using sudo from normal user"; exit 1; }
+OUT="${1:?pass output directory}"
+STA=wlp5s0
+AP=ap0
+MODE_INPUT=MCC
+CASE=H24M-MCC
+DS=N; CAP=0x3407; ADV=1; STATE_EXPECT=1
+# Distinct SSID for 2.4 GHz same-band phone association.
+PROFILE=Hotspot-V10-$CASE
+SSID=RengokuZ-V10-$CASE
+MONITOR="$OUT/$CASE-gateway.txt"
+[[ -d "$OUT" && -f "$MONITOR" && ! -L "$MONITOR" && $(stat -c %u "$OUT") == "$SUDO_UID" && $(stat -c %u "$MONITOR") == "$SUDO_UID" ]] || { echo "Use a fresh user-owned directory and $CASE-gateway.txt"; exit 1; }
+IPERF_LOG="$OUT/$CASE-iperf-server.txt"
+[[ -f "$IPERF_LOG" && ! -L "$IPERF_LOG" && $(stat -c %u "$IPERF_LOG") == "$SUDO_UID" ]] || { echo "Precreate user-owned $CASE-iperf-server.txt"; exit 1; }
+DONE_LOG="$OUT/$CASE-phone-completion.txt"
+[[ -f "$DONE_LOG" && ! -L "$DONE_LOG" && $(stat -c %u "$DONE_LOG") == "$SUDO_UID" && ! -s "$DONE_LOG" ]] || { echo "Precreate empty user-owned $CASE-phone-completion.txt"; exit 1; }
+for cmd in iperf3 setpriv python3; do command -v "$cmd" >/dev/null || { echo "Missing $cmd"; exit 1; }; done
+SERVER_PID=""
+DONE_PID=""
+FW_ZONE=""
+RULES=()
+START=$(date +%s)
+echo "=== V10 $CASE HOME LOCAL LINK ==="
+date
+[[ $(uname -r) == 7.3.6-300.fc45.x86_64 ]] || exit 1
+for pair in kai_apsta:Y kai_ap_wlc_index:1 kai_bss_start:0 kai_bss_stop:Y kai_disable_inband_ds:"$DS" kai_rsdb_down:N kai_rsdb_mode:-2 kai_rsdb_probe:N; do
+    p=${pair%%:*}; expected=${pair#*:}
+    actual=$(cat "/sys/module/brcmfmac/parameters/$p")
+    echo "$p=$actual (expected $expected)"
+    [[ "$actual" == "$expected" ]] || exit 1
+done
+channel() { iw dev "$1" info | awk '$1=="channel" {print $2; exit}'; }
+STA_INDEX=$(cat "/sys/class/net/$STA/ifindex")
+GW=$(ip -4 route show default dev "$STA" | awk 'NR==1 {print $3}')
+STA_INFO=$(iw dev "$STA" info)
+STA_SPEC=$(awk '$1=="channel" {sub(/^[[:space:]]+/,""); print; exit}' <<< "$STA_INFO")
+STA_CHANNEL=$(awk '$1=="channel" {print $2; exit}' <<< "$STA_INFO")
+STA_FREQ=$(awk '$1=="channel" {gsub(/[()]/,"",$3); print $3; exit}' <<< "$STA_INFO")
+[[ "$STA_FREQ" =~ ^[0-9]+$ && -n "$GW" ]] || { echo "STOP: missing STA frequency or gateway"; exit 1; }
+(( STA_FREQ >= 2412 && STA_FREQ <= 2472 )) || { echo "STOP: connect to 2.4 GHz upstream first"; exit 1; }
+grep -Eq 'width: 20 MHz,' <<< "$STA_SPEC" || { echo "STOP: expected 20 MHz STA width: $STA_SPEC"; exit 1; }
+STA_LINK=$(iw dev "$STA" link)
+grep -q '^Connected to' <<< "$STA_LINK" || exit 1
+STA_BSSID=$(awk '$1=="Connected" && $2=="to" {print $3; exit}' <<< "$STA_LINK")
+[[ -n "$STA_BSSID" ]] || exit 1
+echo "Detected STA baseline: $STA_SPEC, gateway $GW, ifindex $STA_INDEX"
+[[ "$STA_CHANNEL" =~ ^([1-9]|1[0-3])$ ]] || exit 1
+(( STA_FREQ == 2407 + 5 * STA_CHANNEL )) || exit 1
+MODE="$MODE_INPUT"
+AP_WIDTH=20
+if [[ "$MODE" == SCC ]]; then
+    AP_CHANNEL="$STA_CHANNEL"
+else
+    # Select opposite end of band; require at least 25 MHz center separation.
+    if (( STA_CHANNEL >= 6 )); then AP_CHANNEL=1; else AP_CHANNEL=11; fi
+    DELTA=$((AP_CHANNEL - STA_CHANNEL))
+    (( DELTA < 0 )) && DELTA=$((-DELTA))
+    (( DELTA >= 5 )) || { echo "STOP: no disjoint candidate"; exit 1; }
+fi
+AP_FREQ=$((2407 + 5 * AP_CHANNEL))
+AP_SPEC="channel $AP_CHANNEL ($AP_FREQ MHz), width: 20 MHz, center1: $AP_FREQ MHz"
+echo "Selected concurrency mode: $MODE"
+echo "Upstream chandef: $STA_SPEC"
+echo "Requested AP chandef: $AP_SPEC"
+ap_chandef_matches() {
+    local info actual
+    info=$(iw dev "$AP" info) || return 1
+    actual=$(awk '$1=="channel" {sub(/^[[:space:]]+/,""); print; exit}' <<< "$info")
+    [[ "$actual" == "$AP_SPEC" ]]
+}
+sta_baseline_matches() {
+    local info
+    info=$(iw dev "$STA" info) || return 1
+    local actual link
+    actual=$(awk '$1=="channel" {sub(/^[[:space:]]+/,""); print; exit}' <<< "$info")
+    link=$(iw dev "$STA" link) || return 1
+    [[ "$actual" == "$STA_SPEC" ]] &&
+        [[ $(awk '$1=="Connected" && $2=="to" {print $3; exit}' <<< "$link") == "$STA_BSSID" ]] &&
+        [[ $(cat "/sys/class/net/$STA/ifindex") == "$STA_INDEX" ]]
+}
+iw dev "$STA" get power_save | grep -F 'Power save: on' || { echo "STOP: STA power save differs"; exit 1; }
+grep -F '[powersave]' /sys/module/pcie_aspm/parameters/policy || { echo "STOP: ASPM differs"; exit 1; }
+BOOTLOG=$(journalctl -k -b --no-pager)
+grep -F 'FWID 01-68d7ff80' <<< "$BOOTLOG" | tail -n 1
+NEG=$(grep -F 'KAI_RSDB v9 inband' <<< "$BOOTLOG" | tail -n 1)
+echo "$NEG"
+[[ "$NEG" == *"host_advertised=$ADV host_cap=$CAP state=$STATE_EXPECT"* ]] || { echo "STOP: unexpected in-band negotiation"; exit 1; }
+unset BOOTLOG
+echo "=== REGULATORY PREFLIGHT ==="
+REGDOM=$(iw reg get)
+echo "$REGDOM"
+grep -Eq '^country AL:' <<< "$REGDOM" || { echo "STOP: set actual Albanian regulatory domain first"; exit 1; }
+PHY_INFO=$(iw phy phy0 info)
+CH_REG=$(awk -v ch="[$AP_CHANNEL]" '$1=="*" && $4==ch {print; exit}' <<< "$PHY_INFO")
+echo "$CH_REG"
+[[ -n "$CH_REG" ]] && ! grep -Eiq 'disabled|no IR|radar detection' <<< "$CH_REG" || { echo "STOP: requested AP channel unavailable"; exit 1; }
+if iw dev "$AP" info >/dev/null 2>&1 || nmcli connection show "$PROFILE" >/dev/null 2>&1; then
+    echo "STOP: existing interface or profile"; exit 1
+fi
+PSK="${2:?pass temporary hotspot password as second argument}"
+[[ ${#PSK} -ge 8 && ${#PSK} -le 63 ]] || { echo "Invalid passphrase length"; exit 1; }
+iw dev
+iw dev "$STA" link
+ping -I "$STA" -c 10 -W 1 "$GW" || { echo "STOP: upstream gateway unreachable"; exit 1; }
+ping -I "$STA" -c 10 -W 2 1.1.1.1 || echo "WARN: internet baseline failed; local test independent"
+echo "=== POWER BASELINE ==="
+for f in /sys/class/power_supply/*/online; do [[ ! -r "$f" ]] || printf '%s: %s\n' "$f" "$(cat "$f")"; done
+command -v tuned-adm >/dev/null && tuned-adm active || true
+if command -v kai-power >/dev/null; then echo "kai-power available; unchanged"; fi
+ping -D -O -n -I "$STA" -i 0.5 -w 900 "$GW" > "$MONITOR" 2>&1 &
+MON_PID=$!
+
+STOP_ATTEMPTED=0
+PASSED=0
+check_sta() {
+    sta_baseline_matches || { echo "STOP: STA channel, width or ifindex changed"; return 1; }
+    LINK=$(iw dev "$STA" link) || return 1
+    echo "$LINK"
+    grep -q '^Connected to' <<< "$LINK" || { echo "STOP: STA disconnected"; return 1; }
+}
+check_active() {
+    check_sta
+    AP_INFO=$(iw dev "$AP" info)
+    echo "$AP_INFO"
+    ap_chandef_matches || { echo "STOP: AP no longer matches requested chandef"; return 1; }
+    local stats failures
+    stats=$(iw dev "$AP" station dump) || return 1
+    echo "$stats"
+    failures=$(awk '$1=="tx" && $2=="failed:" {n+=$3} END {print n+0}' <<< "$stats")
+    # Conservative absolute guard for this fresh, single-client diagnostic.
+    (( failures < 25 )) || { echo "STOP: AP TX failures reached $failures (limit 25)"; return 1; }
+    if journalctl -k -b --since "@$START" --no-pager | grep -Ei 'Firmware has halted or crashed|Ucode asserted|TRAP [0-9]+\(|axi timeout|bus is down\. we have nothing'; then
+        echo "STOP: firmware fault detected"; return 1
+    fi
+    if ping -I "$STA" -c 1 -W 1 "$GW"; then FAILS=0; else FAILS=$((FAILS+1)); fi
+    (( FAILS < 2 )) || { echo "STOP: two consecutive gateway failures"; return 1; }
+}
+stop_services() {
+    local rc=0 pid rule
+    for pid in "$SERVER_PID" "$DONE_PID"; do
+        if [[ -n "$pid" ]]; then
+            kill -TERM "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    SERVER_PID=""; DONE_PID=""
+    for rule in "${RULES[@]}"; do
+        firewall-cmd --zone="$FW_ZONE" --remove-rich-rule="$rule" || rc=1
+    done
+    RULES=()
+    return "$rc"
+}
+stop_ap() {
+    STOP_ATTEMPTED=1
+    local active
+    active=$(nmcli -t -f DEVICE connection show --active) || return 1
+    if grep -Fxq "$AP" <<< "$active"; then
+        nmcli --wait 15 connection down "$PROFILE" || return 1
+    fi
+    active=$(nmcli -t -f DEVICE connection show --active) || return 1
+    if grep -Fxq "$AP" <<< "$active"; then
+        echo "STOP: AP still active; no forced removal"; return 1
+    fi
+    if iw dev "$AP" info >/dev/null 2>&1; then
+        iw dev "$AP" del || return 1
+        echo "AP removal return: 0"
+    fi
+    if nmcli connection show "$PROFILE" >/dev/null 2>&1; then
+        nmcli connection delete "$PROFILE" || return 1
+    fi
+    if iw dev "$AP" info >/dev/null 2>&1; then
+        echo "STOP: AP remains present"; return 1
+    fi
+    STOP_ATTEMPTED=0
+}
+check_cycle_logs() {
+    local log creates stops removals
+    log=$(journalctl -k -b --since "@$START" --no-pager -o short-monotonic) || return 1
+    creates=$(grep -Ec 'KAI_RSDB v10 create v3 result ret=0 explicit=1 requested_core=1' <<< "$log" || true)
+    stops=$(grep -Ec 'KAI_RSDB v5 bss .*enable=0 ret=0' <<< "$log" || true)
+    removals=$(grep -Ec 'KAI_RSDB bsscfg set .*name=interface_remove .*ret=0' <<< "$log" || true)
+    echo "Cumulative kernel evidence: creates=$creates stops=$stops removes=$removals expected=$CYCLE"
+    [[ "$creates" == "$CYCLE" && "$stops" == "$CYCLE" && "$removals" == "$CYCLE" ]] || return 1
+    if grep -Ei 'Firmware has halted or crashed|Ucode asserted|TRAP [0-9]+\(|axi timeout|dongle trap|device reset|fw crash' <<< "$log"; then
+        echo "STOP: suspected firmware fault"; return 1
+    fi
+}
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    stop_services || rc=1
+    if (( STOP_ATTEMPTED == 0 )); then
+        stop_ap || rc=1
+    else
+        echo "WARNING: prior teardown failed; no repeated or forced removal"
+        rc=1
+    fi
+    echo "=== FINAL RECOVERY ==="; date --iso-8601=ns
+    check_sta || rc=1
+    iw dev; nmcli device status
+    echo "Original STA index: $STA_INDEX"
+    echo "Current STA index: $(cat "/sys/class/net/$STA/ifindex")"
+    ping -I "$STA" -c 5 -W 1 "$GW" || rc=1
+    ping -I "$STA" -c 3 -W 2 1.1.1.1 || echo "WARN: final internet ping failed"
+    kill -INT "$MON_PID" 2>/dev/null
+    for _ in {1..10}; do
+        kill -0 "$MON_PID" 2>/dev/null || break
+        sleep 0.2
+    done
+    kill -TERM "$MON_PID" 2>/dev/null
+    wait "$MON_PID" 2>/dev/null
+    echo "=== CONTINUOUS GATEWAY MONITOR ==="; cat "$MONITOR"
+    echo "=== TEST KERNEL LOG ==="
+    journalctl -k -b --since "@$START" -o short-monotonic --no-pager
+    echo "=== NETWORKMANAGER LOG ==="
+    journalctl -u NetworkManager -b --since "@$START" --no-pager
+    echo "Selected mode: $MODE"
+    echo "2.4 GHz qualification cycles passed: $PASSED/1"
+    echo "Test exit status: $rc"
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+CYCLE=1
+{
+    echo "=== CYCLE $CYCLE/1 START ==="; date --iso-8601=ns
+    check_sta
+    FAILS=0
+echo "=== CREATE AP WITH EXPLICIT WLC INDEX 1 ==="
+iw dev "$STA" interface add "$AP" type __ap
+nmcli device set "$AP" managed yes
+echo "=== WAIT FOR NETWORKMANAGER READINESS ==="
+READY=0
+for _ in {1..40}; do
+    STATE=$(nmcli -g GENERAL.STATE device show "$AP" 2>/dev/null || true)
+    printf '%s state=%s\n' "$(date --iso-8601=ns)" "$STATE"
+    if [[ "$STATE" == "30 (disconnected)" ]]; then READY=1; break; fi
+    sleep 0.5
+done
+[[ "$READY" == 1 ]] || { echo "STOP: AP did not become available"; exit 1; }
+iw dev
+echo "=== CREATION-ONLY SAFETY GATE BEFORE ACTIVATION ==="
+for _ in {1..3}; do
+    check_sta
+    ping -I "$STA" -c 1 -W 1 "$GW" || { echo "STOP: upstream gateway failed after creation"; exit 1; }
+    sleep 1
+done
+echo "=== CREATION SAFETY GATE PASSED ==="
+nmcli connection add type wifi ifname "$AP" con-name "$PROFILE" ssid "$SSID" \
+    connection.autoconnect no 802-11-wireless.mode ap 802-11-wireless.band bg \
+    802-11-wireless.channel "$AP_CHANNEL" 802-11-wireless.channel-width "$AP_WIDTH" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
+    ipv4.method shared ipv6.method disabled
+echo "=== ACTIVATE HOTSPOT ==="
+nmcli --wait 20 connection up "$PROFILE" ifname "$AP"
+sta_baseline_matches || { echo "STOP: STA channel, width or interface changed during activation"; exit 1; }
+AP_INFO=$(iw dev "$AP" info)
+echo "$AP_INFO"
+ap_chandef_matches || { echo "STOP: AP width/channel mismatch"; exit 1; }
+AP_CIDR=$(ip -4 -o addr show dev "$AP" scope global | awk 'NR==1 {print $4}')
+[[ -n "$AP_CIDR" ]] || { echo "STOP: no AP IPv4 address"; exit 1; }
+AP_IP=${AP_CIDR%/*}
+AP_NET=$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$AP_CIDR")
+
+if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    FW_ZONE=$(firewall-cmd --get-zone-of-interface="$AP" 2>/dev/null || true)
+    if [[ -z "$FW_ZONE" || "$FW_ZONE" == "no zone" ]]; then
+        FW_ZONE=$(firewall-cmd --get-default-zone)
+    fi
+    for pair in 5201:tcp 5201:udp 5202:tcp; do
+        port=${pair%%:*}; proto=${pair#*:}
+        rule="rule family=\"ipv4\" source address=\"$AP_NET\" destination address=\"$AP_IP\" port port=\"$port\" protocol=\"$proto\" accept"
+        if ! firewall-cmd --zone="$FW_ZONE" --query-rich-rule="$rule" >/dev/null 2>&1; then
+            firewall-cmd --zone="$FW_ZONE" --add-rich-rule="$rule" --timeout=900
+            RULES+=("$rule")
+        fi
+    done
+fi
+setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups \
+    iperf3 -s -B "$AP_IP" -p 5201 --forceflush --timestamps > "$IPERF_LOG" 2>&1 &
+SERVER_PID=$!
+sleep 1
+kill -0 "$SERVER_PID" || { cat "$IPERF_LOG"; exit 1; }
+# Unprivileged, AP-bound HTTP listener. It only acknowledges completion,
+# never executes commands, reads files, or accepts traffic from outside AP subnet.
+setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups \
+    python3 -u - "$AP_IP" "$AP_NET" > "$DONE_LOG" 2>&1 <<'PY' &
+import http.server
+import ipaddress
+import sys
+
+network = ipaddress.ip_network(sys.argv[2])
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(3)
+
+    def do_POST(self):
+        if ipaddress.ip_address(self.client_address[0]) not in network:
+            self.send_error(403)
+            return
+        if self.path not in ("/h24m/complete", "/h24m/abort"):
+            self.send_error(404)
+            return
+        body = b"OK\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+        print("H24M_PHONE_ABORT" if self.path.endswith("/abort") else "H24M_PHONE_COMPLETE", flush=True)
+
+with http.server.HTTPServer((sys.argv[1], 5202), Handler) as server:
+    print("H24M_COMPLETION_READY", flush=True)
+    server.serve_forever()
+PY
+DONE_PID=$!
+for _ in {1..20}; do
+    kill -0 "$DONE_PID" || { cat "$DONE_LOG"; exit 1; }
+    grep -Fxq H24M_COMPLETION_READY "$DONE_LOG" && break
+    sleep 0.2
+done
+grep -Fxq H24M_COMPLETION_READY "$DONE_LOG" || { echo "STOP: completion listener not ready"; exit 1; }
+
+        [[ "$AP_IP" == "10.42.0.1" ]] || { echo "STOP: unexpected AP IP $AP_IP"; exit 1; }
+        echo "=== CONNECT YOUR PHONE: $SSID ==="
+        echo "IPERF3 SERVER: $AP_IP port 5201"
+        echo "Run gated 5 Mbps phone diagnostic now; completion timeout 90s."
+        SECONDS=0
+        while (( SECONDS < 90 )); do
+            check_active
+            kill -0 "$SERVER_PID" && kill -0 "$DONE_PID" || exit 1
+            if grep -Fxq H24M_PHONE_ABORT "$DONE_LOG"; then
+                echo "STOP: phone diagnostic failed"; exit 1
+            fi
+            if grep -Fxq H24M_PHONE_COMPLETE "$DONE_LOG"; then
+                COMPLETED=$(awk '/^[^[]*\[[[:space:]]*[0-9]+\].* (sender|receiver)[[:space:]]*$/ {n++} END {print n+0}' "$IPERF_LOG")
+                echo "Completed server summaries: $COMPLETED"
+                [[ "$COMPLETED" == 2 ]] || exit 1
+                echo "=== PHONE BENCHMARK COMPLETED ==="
+                break
+            fi
+            sleep 1
+        done
+        grep -Fxq H24M_PHONE_COMPLETE "$DONE_LOG" || { echo "STOP: no phone completion"; exit 1; }
+        stop_services
+    echo "=== CYCLE $CYCLE/1 SAFE SHUTDOWN ==="; date --iso-8601=ns
+    stop_ap
+    sleep 3
+    check_sta
+    ping -I "$STA" -c 3 -W 1 "$GW"
+    check_cycle_logs
+    PASSED=$CYCLE
+    echo "=== CYCLE $CYCLE/1 PASS ==="; date --iso-8601=ns
+}
+unset PSK
+echo "=== H24M 2.4 GHz EXPLICIT-ALLOCATION MCC DIAGNOSTIC COMPLETED ==="
