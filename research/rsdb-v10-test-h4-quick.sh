@@ -36,9 +36,19 @@ done
 channel() { iw dev "$1" info | awk '$1=="channel" {print $2; exit}'; }
 STA_INDEX=$(cat "/sys/class/net/$STA/ifindex")
 GW=$(ip -4 route show default dev "$STA" | awk 'NR==1 {print $3}')
-[[ $(channel "$STA") == 9 && -n "$GW" ]] || { echo "STOP: unexpected STA configuration"; exit 1; }
 STA_INFO=$(iw dev "$STA" info)
-grep -Eq 'channel 9 \(2452 MHz\), width: 20 MHz' <<< "$STA_INFO" || { echo "STOP: STA width/channel changed"; exit 1; }
+STA_CHANNEL=$(awk '$1=="channel" {print $2; exit}' <<< "$STA_INFO")
+[[ "$STA_CHANNEL" =~ ^([1-9]|1[0-3])$ && -n "$GW" ]] || { echo "STOP: expected an associated 2.4 GHz STA on channel 1-13 with an IPv4 default gateway; channel=$STA_CHANNEL gateway=$GW"; exit 1; }
+STA_FREQ=$((2407 + 5 * STA_CHANNEL))
+STA_SPEC="channel $STA_CHANNEL ($STA_FREQ MHz), width: 20 MHz"
+grep -Fq "$STA_SPEC" <<< "$STA_INFO" || { echo "STOP: expected 20 MHz 2.4 GHz STA; actual:"; echo "$STA_INFO"; exit 1; }
+echo "Detected STA baseline: channel $STA_CHANNEL ($STA_FREQ MHz), width 20 MHz, gateway $GW, ifindex $STA_INDEX"
+sta_baseline_matches() {
+    local info
+    info=$(iw dev "$STA" info) || return 1
+    grep -Fq "$STA_SPEC" <<< "$info" &&
+        [[ $(cat "/sys/class/net/$STA/ifindex") == "$STA_INDEX" ]]
+}
 iw dev "$STA" get power_save | grep -F 'Power save: on' || { echo "STOP: STA power save differs"; exit 1; }
 grep -F '[powersave]' /sys/module/pcie_aspm/parameters/policy || { echo "STOP: ASPM differs"; exit 1; }
 BOOTLOG=$(journalctl -k -b --no-pager)
@@ -138,7 +148,7 @@ for _ in {1..40}; do
 done
 [[ "$READY" == 1 ]] || { echo "STOP: AP did not become available"; exit 1; }
 iw dev
-[[ $(channel "$STA") == 9 && $(cat "/sys/class/net/$STA/ifindex") == "$STA_INDEX" ]] || exit 1
+sta_baseline_matches || { echo "STOP: STA channel, width or interface changed during AP creation"; exit 1; }
 nmcli connection add type wifi ifname "$AP" con-name "$PROFILE" ssid "$SSID" \
     connection.autoconnect no 802-11-wireless.mode ap 802-11-wireless.band a \
     802-11-wireless.channel 36 802-11-wireless.channel-width 20 wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
@@ -146,6 +156,7 @@ nmcli connection add type wifi ifname "$AP" con-name "$PROFILE" ssid "$SSID" \
 unset PSK
 echo "=== ACTIVATE HOTSPOT ==="
 nmcli --wait 20 connection up "$PROFILE" ifname "$AP"
+sta_baseline_matches || { echo "STOP: STA channel, width or interface changed during activation"; exit 1; }
 AP_INFO=$(iw dev "$AP" info)
 echo "$AP_INFO"
 grep -Eq 'channel 36 \(5180 MHz\), width: 20 MHz' <<< "$AP_INFO" || { echo "STOP: AP width/channel mismatch"; exit 1; }
@@ -230,7 +241,8 @@ while (( SECONDS < 300 )); do
     AP_INFO=$(iw dev "$AP" info)
     echo "$AP_INFO"
     grep -Eq 'channel 36 \(5180 MHz\), width: 20 MHz' <<< "$AP_INFO" || { echo "STOP: AP width/channel changed"; exit 1; }
-    [[ $(channel "$STA") == 9 && $(channel "$AP") == 36 ]] || { echo "STOP: channel migration"; exit 1; }
+    sta_baseline_matches || { echo "STOP: STA channel, width or interface changed from detected baseline"; exit 1; }
+    [[ $(channel "$AP") == 36 ]] || { echo "STOP: AP channel migration"; exit 1; }
     grep -q '^Connected to' <<< "$LINK" || { echo "STOP: STA disconnected"; exit 1; }
     [[ $(cat "/sys/class/net/$STA/ifindex") == "$STA_INDEX" ]] || { echo "STOP: STA recreated"; exit 1; }
     if ping -I "$STA" -c 1 -W 1 "$GW"; then FAILS=0; else FAILS=$((FAILS+1)); fi
