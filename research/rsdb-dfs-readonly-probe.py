@@ -20,9 +20,12 @@ def run(*args):
 def query(name, size):
     # Linux brcmfmac vendor.h: five native 32-bit fields.
     # GET_VAR=262, set=0, offset=20; command buffer contains NUL-terminated iovar.
-    assert (name, size) in (("dfs_status", 12), ("dfs_status_all", 68))
-    request = struct.pack("=IiIII", 262, size, 20, 0, 0) + name.encode("ascii") + b"\0"
-    print(f"=== GET {name} requested_bytes={size} ===", flush=True)
+    assert (name, size) in (("apsta", 4), ("dfs_status", 12), ("dfs_status_all", 68))
+    # Match brcmf_create_iovar(): name + NUL + zeroed response area.
+    payload = name.encode("ascii") + b"\0" + bytes(size)
+    wire_size = len(payload)
+    request = struct.pack("=IiIII", 262, wire_size, 20, 0, 0) + payload
+    print(f"=== GET {name} response_bytes={size} wire_bytes={wire_size} ===", flush=True)
     print("request:", request.hex(" "), flush=True)
     proc = subprocess.run(["iw", "dev", IFACE, "vendor", "recvbin",
                            "0x001018", "0x1", "-"], input=request,
@@ -49,10 +52,10 @@ def query(name, size):
     if set(attrs) != {1,2} or len(attrs[1]) != 2:
         raise ValueError("missing vendor reply attributes")
     n, = struct.unpack("=H", attrs[1])
-    if n != size or len(attrs[2]) != size:
+    if n != wire_size or len(attrs[2]) != wire_size:
         raise ValueError("unexpected reply length")
     print("data:", attrs[2].hex(" "), flush=True)
-    return attrs[2]
+    return attrs[2][:size]
 
 def main():
     if os.geteuid() != 0:
@@ -74,6 +77,11 @@ def main():
         raise RuntimeError("unexpected wireless interface; stop")
     print(run("iw","reg","get"), flush=True)
     print("PHY:",phy,flush=True)
+    data = query("apsta",4)
+    apsta, = struct.unpack("<I",data)
+    print(f"Positive control APSTA={apsta}",flush=True)
+    if apsta != 1:
+        raise RuntimeError("known positive control mismatch; stop")
     data = query("dfs_status",12)
     state, duration, cleared, pad = struct.unpack("<IIHH",data)
     print(f"candidate state={state} ({STATES.get(state,'UNKNOWN')}) duration_ms={duration} cleared=0x{cleared:04x} pad=0x{pad:04x}",flush=True)
