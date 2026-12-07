@@ -70,7 +70,9 @@ PSK="${2:?pass temporary password}"
 [[ ${#PSK} -ge 8 && ${#PSK} -le 63 ]] || exit 1
 ORIGINAL_UUID=$(nmcli -t -f UUID,DEVICE connection show --active | awk -F: '$2=="wlp5s0" {print $1; exit}')
 [[ "$ORIGINAL_UUID" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "STOP: connect to normal upstream Wi-Fi first"; exit 1; }
-iw dev "$STA" link
+STA_LINK=$(iw dev "$STA" link)
+echo "$STA_LINK"
+grep -q '^Connected to' <<< "$STA_LINK" || { echo "STOP: no active STA association"; exit 1; }
 STA_INDEX=$(cat "/sys/class/net/$STA/ifindex")
 echo "Saved STA profile: $ORIGINAL_UUID, ifindex $STA_INDEX"
 # Require no other active default route before disrupting Wi-Fi.
@@ -174,6 +176,7 @@ AP_CIDR=$(ip -4 -o addr show dev "$AP" scope global | awk 'NR==1 {print $4}')
 [[ -n "$AP_CIDR" ]] || { echo "STOP: no AP IPv4 address"; exit 1; }
 AP_IP=${AP_CIDR%/*}
 AP_NET=$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$AP_CIDR")
+[[ "$AP_IP" == 10.42.0.1 && "$AP_NET" == 10.42.0.0/24 ]] || { echo "STOP: unexpected hotspot subnet"; exit 1; }
 
 if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     FW_ZONE=$(firewall-cmd --get-zone-of-interface="$AP" 2>/dev/null || true)
@@ -203,11 +206,30 @@ import ipaddress
 import sys
 
 network = ipaddress.ip_network(sys.argv[2])
+verified_peers = set()
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(3)
+
+    def do_GET(self):
+        peer = self.client_address[0]
+        if ipaddress.ip_address(peer) not in network:
+            self.send_error(403)
+            return
+        if self.path != "/j1/verify":
+            self.send_error(404)
+            return
+        verified_peers.add(peer)
+        body = b"J1_HOTSPOT_VERIFIED\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+        print("J1_VERIFIED_PEER " + peer, flush=True)
 
     def do_POST(self):
         if ipaddress.ip_address(self.client_address[0]) not in network:
@@ -215,6 +237,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path not in ("/j1/complete", "/j1/abort"):
             self.send_error(404)
+            return
+        if self.client_address[0] not in verified_peers:
+            self.send_error(403)
             return
         body = b"OK\n"
         self.send_response(200)
@@ -240,7 +265,7 @@ grep -Fxq J1_COMPLETION_READY "$DONE_LOG" || { echo "STOP: completion listener n
         [[ "$AP_IP" == "10.42.0.1" ]] || { echo "STOP: unexpected AP IP $AP_IP"; exit 1; }
         echo "=== CONNECT YOUR PHONE: $SSID ==="
         echo "IPERF3 SERVER: $AP_IP port 5201"
-        echo "Run gated 80 Mbps phone qualification now; completion timeout 150s."
+        echo "Run verified and source-bound 80 Mbps phone qualification now; completion timeout 150s."
         SECONDS=0
         while (( SECONDS < 150 )); do
             check_active
