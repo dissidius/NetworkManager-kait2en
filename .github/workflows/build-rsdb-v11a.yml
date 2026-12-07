@@ -1,0 +1,42 @@
+name: Fedora 45 RSDB V11a diagnostics
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/mcc]
+    paths:
+      - 'research/instrument-rsdb-v11a.py'
+      - 'research/build-rsdb-v11a.sh'
+      - 'research/rsdb-install-v11a.sh'
+      - 'research/RSDB-v11a-build.md'
+      - '.github/workflows/build-rsdb-v11a.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact patched Wi-Fi modules V11a
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p out
+          bash research/build-rsdb-v11a.sh 2>&1 | tee out/build.log
+          grep -Fx 'revision=11a' out/build-info.txt
+          modinfo -p out/modules/brcmfmac.ko.xz | grep '^kai_ap_wlc_index:'
+          modinfo -p out/modules/brcmfmac.ko.xz | grep '^kai_apsta_restore:'
+          (cd out && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: fedora45-rsdb-mode-v11a-7.3.6-300
+          path: out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rsdb-v11a-build-failure-log
+          path: out/build.log
