@@ -20,7 +20,7 @@ def run(*args):
 def query(name, size):
     # Linux brcmfmac vendor.h: five native 32-bit fields.
     # GET_VAR=262, set=0, offset=20; command buffer contains NUL-terminated iovar.
-    assert (name, size) in (("apsta", 4), ("dfs_status", 12), ("dfs_status_all", 68))
+    assert (name, size) in (("apsta", 4), ("dfs_status_all", 68))
     # Match brcmf_create_iovar(): name + NUL + zeroed response area.
     payload = name.encode("ascii") + b"\0" + bytes(size)
     wire_size = len(payload)
@@ -82,11 +82,7 @@ def main():
     print(f"Positive control APSTA={apsta}",flush=True)
     if apsta != 1:
         raise RuntimeError("known positive control mismatch; stop")
-    data = query("dfs_status",12)
-    state, duration, cleared, pad = struct.unpack("<IIHH",data)
-    print(f"candidate state={state} ({STATES.get(state,'UNKNOWN')}) duration_ms={duration} cleared=0x{cleared:04x} pad=0x{pad:04x}",flush=True)
-    if state not in STATES:
-        raise RuntimeError("unknown status ABI; stop")
+    # Legacy dfs_status rejected in V1/V2; independently test newer ABI.
     data = query("dfs_status_all",68)
     version, count = struct.unpack_from("<HH",data)
     print(f"candidate version={version} count={count}",flush=True)
@@ -94,7 +90,11 @@ def main():
         raise RuntimeError("unknown per-core status ABI; stop")
     for i in range(count):
         state,duration,ch,cleared,sub,pad = struct.unpack_from("<IIHHHH",data,4+16*i)
+        if state not in STATES:
+            raise RuntimeError("unknown per-core DFS state; stop")
         print(f"record={i} state={state} ({STATES.get(state,'UNKNOWN')}) duration_ms={duration} chanspec=0x{ch:04x} cleared=0x{cleared:04x} subtype={sub} pad=0x{pad:04x}",flush=True)
+    if count == 0:
+        print("No core records in disconnected mode; not evidence of AP DFS behavior.",flush=True)
     print("Read-only queries completed; candidate decoding requires review.",flush=True)
 
 if __name__ == "__main__":
