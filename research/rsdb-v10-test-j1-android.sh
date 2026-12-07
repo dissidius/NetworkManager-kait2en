@@ -48,6 +48,9 @@ grep -Fxq J1_HOTSPOT_VERIFIED <<< "$VERIFY" || exit 1
 [[ "$CANDIDATE_IP" =~ ^10\.42\.0\.[0-9]{1,3}$ && "$CANDIDATE_IP" != "$SERVER" ]] || { echo "STOP: Wrong source IP"; exit 1; }
 LOCAL_IP="$CANDIDATE_IP"
 echo "Verified hotspot IP: $LOCAL_IP"
+echo "=== LOGGED FIVE-SECOND WARM-UP ==="; date
+ping -D -I "$LOCAL_IP" -c 6 -i 1 -w 7 "$SERVER" || true
+echo "=== WARM-UP COMPLETE ==="; date
 echo "=== IDLE CONNECTIVITY SAFETY GATE ==="; date
 GATE=$(ping -I "$LOCAL_IP" -c 5 -W 1 "$SERVER" || true)
 echo "$GATE"
