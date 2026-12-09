@@ -1,0 +1,38 @@
+name: Fedora 45 NetworkManager signed HT40
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/mcc]
+    paths:
+      - 'research/nm-ht40/**'
+      - '.github/workflows/build-nm-signed-ht40.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    timeout-minutes: 90
+    steps:
+      - name: Install build tooling
+        run: dnf5 -y install git rpm-build dnf5-plugins python3 findutils diffutils
+      - uses: actions/checkout@v4
+      - name: Retrieve pinned November experimental build
+        uses: actions/download-artifact@v4
+        with:
+          name: fedora45-networkmanager-experimental
+          run-id: 45663384335
+          github-token: ${{ github.token }}
+          path: ht40-baseline
+      - name: Build and run regression tests
+        shell: bash
+        run: bash research/nm-ht40/build.sh
+      - name: Upload output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fedora45-networkmanager-signed-ht40
+          path: ht40-out/
+          if-no-files-found: warn
