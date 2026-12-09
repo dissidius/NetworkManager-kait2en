@@ -109,8 +109,8 @@ def main():
     if pos<0:
         raise RuntimeError("missing same-boot primary restoration")
     suffix=history[pos+len(MARK):]
-    if "KAI_RSDB v10 create v3 result ret=0" in suffix:
-        raise RuntimeError("secondary interface already created after restoration; inspect prior run")
+    if re.search(r"KAI_RSDB v10 create v3 request|name=interface_remove",suffix):
+        raise RuntimeError("secondary creation/removal already attempted after restoration; inspect prior run")
     if re.search(FAULT+"|"+RESET,suffix,re.I) or not re.search(r"KAI_RSDB bsscfg set if=0 bss=0 name=join .*ret=0",suffix):
         raise RuntimeError("primary restoration to STA continuity not established")
     phy=(pathlib.Path("/sys/class/net")/IFACE/"phy80211").resolve().name
@@ -306,7 +306,7 @@ def main():
     check_sta()
     if scalar("apsta")!=1 or scalar("chanspec")!=expected_spec:
         raise RuntimeError("restored firmware baseline not retained after STA join")
-    print("L6U initial APSTA=1; same-boot L5A restoration and subsequent STA join verified.",flush=True)
+    print("L6U initial APSTA=1; same-boot primary restoration and subsequent STA join verified.",flush=True)
     if not sample("STA_BASELINE",20,19,check_sta):
         raise RuntimeError("unstable upstream baseline; no AP created")
     created=False
