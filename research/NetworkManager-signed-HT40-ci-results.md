@@ -1,0 +1,5 @@
+# Signed HT40 CI — first build, 2026-12-09
+
+Run 48325040236 job148377705172: source retrieval and both patches applied, C compilation/link and RPM generation succeeded. Fedora %check 86/87, supplicant/test-supplicant-config OK. The only failure test-shared-general /general/test_nm_strdup_int line283 NULL vs "0" also occurs identically in original November run45663384335 job139378912668 (86/87). It predates HT40 change; cause not investigated. Final custom gate failed AssertionError [] because rpmbuild rmbuild deleted build tree before introspection. Artifact16297728503 contains build log only, not installable candidates. No hardware validation yet.
+
+Correction a09357d986c9cadb1e9695e9e1504e95d06acd77 retains build tree with --noclean, copies original Meson full suite text/JSON, requires exactly 87 results with only the exact known baseline failure and passing supplicant suite, reruns native supplicant suite and explicitly requires signed HT40 case PASS, copies logs and includes in checksum manifest. No source patch change. Retry CI pending verification. Do not install until gates and package provenance checked. No systemd/power setup.
