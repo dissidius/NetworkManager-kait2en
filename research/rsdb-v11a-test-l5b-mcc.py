@@ -270,6 +270,12 @@ def main():
         try:
             cmd("iw","dev",IFACE,"interface","add",AP,"type","__ap")
             created=True
+            healthy()
+            creation_log=log()
+            for pattern in (r"KAI_RSDB v10 create v3 request .*flags=0x6 .*wlc_index=1 explicit=1",
+                            r"KAI_RSDB v10 create v3 result ret=0 explicit=1 requested_core=1"):
+                if len(re.findall(pattern,creation_log))!=1:
+                    raise RuntimeError("explicit creation evidence missing; do not activate AP")
             # Only newly created ap0 is removed from NM control.
             cmd("nmcli","device","set",AP,"managed","no")
             for _ in range(20):
@@ -368,8 +374,14 @@ def main():
         print("Kernel evidence count",count,pattern,flush=True)
         if count!=1:
             raise RuntimeError("missing or unexpected lifecycle evidence")
+    ap_ids=set(re.findall(r"KAI_RSDB snapshot stage=start-entry ap_if=(\d+) ap_bss=(\d+) sta_connected=1",evidence))
+    if len(ap_ids)!=1:
+        raise RuntimeError("missing or ambiguous secondary firmware identity")
+    ap_if,ap_bss=map(int,next(iter(ap_ids)))
+    if ap_if==0 or ap_bss==0:
+        raise RuntimeError("not a secondary firmware interface")
     for stage in ("start-before-ssid","start-after-ssid","start-exit","stop-exit"):
-        for idx,bss,spec in ((0,0,expected_spec),(1,2,ap_expected)):
+        for idx,bss,spec in ((0,0,expected_spec),(ap_if,ap_bss,ap_expected)):
             pattern=rf"KAI_RSDB state stage={stage} if={idx} bss={bss} name=chanspec ret=0 raw=0x{spec:x}\b"
             if not re.search(pattern,evidence):
                 raise RuntimeError("missing exact firmware chandef evidence: "+pattern)
