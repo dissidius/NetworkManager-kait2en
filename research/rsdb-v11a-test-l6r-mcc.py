@@ -199,7 +199,7 @@ def main():
     routes=defaults()
     gw_routes=run("ip","-4","route","show","default","dev",IFACE)
     gws=re.findall(r"^default via ([0-9.]+)",gw_routes,re.M)
-    if len(gws)!=1 or not any(l.startswith("default ") and f"dev {IFACE} " not in l for l in routes[0].splitlines()):
+    if len(gws)!=1 or not any(l.startswith("default ") and f"dev {IFACE} " not in l for l in routes[0]):
         raise RuntimeError("expected Wi-Fi gateway and independent wired upstream")
     gw=gws[0]
     def check_sta(require_routes=True):
