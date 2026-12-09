@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""V11a L4: isolated 5 GHz SCC on restored APSTA in the same boot."""
+import os
+import pathlib
+import struct
+import subprocess
+import sys
+import re
+import time
+import secrets
+import signal
+
+class FirmwareRejected(RuntimeError):
+    pass
+
+IFACE = "wlp5s0"
+DEV = pathlib.Path("/sys/class/net") / IFACE / "device"
+EXPECTED = {"vendor": "0x14e4", "device": "0x4464",
+            "subsystem_vendor": "0x106b", "subsystem_device": "0x07bf",
+            "revision": "0x04"}
+STATES = {0:"IDLE", 1:"PREISM_CAC", 2:"ISM", 3:"CSA",
+          4:"POSTISM_CAC", 5:"PREISM_OOC", 6:"POSTISM_OOC"}
+
+def run(*args):
+    return subprocess.check_output(args, text=True, timeout=10)
+
+def query(name, size):
+    # Linux brcmfmac vendor.h: five native 32-bit fields.
+    # GET_VAR=262, set=0, offset=20; command buffer contains NUL-terminated iovar.
+    assert (name, size) in (("apsta", 4), ("chanspec", 4))
+    # Match brcmf_create_iovar(): name + NUL + zeroed response area.
+    payload = name.encode("ascii") + b"\0" + bytes(size)
+    wire_size = len(payload)
+    request = struct.pack("=IiIII", 262, wire_size, 20, 0, 0) + payload
+    print(f"=== GET {name} response_bytes={size} wire_bytes={wire_size} ===", flush=True)
+    print("request:", request.hex(" "), flush=True)
+    proc = subprocess.run(["iw", "dev", IFACE, "vendor", "recvbin",
+                           "0x001018", "0x1", "-"], input=request,
+                          capture_output=True, timeout=12)
+    print("returncode:", proc.returncode, flush=True)
+    if proc.stderr:
+        print(proc.stderr.decode(errors="replace"), flush=True)
+    print("raw vendor reply:", proc.stdout.hex(" "), flush=True)
+    if proc.returncode:
+        if proc.returncode == 204 and b"(-52)" in proc.stderr and not proc.stdout:
+            raise FirmwareRejected("GET rejected with EBADE (-52)")
+        raise RuntimeError("GET failed; stop without retry")
+    # brcmfmac nests DATA=2 and LEN=1 inside the vendor reply.
+    # Validate framing rather than interpreting arbitrary stdout as status.
+    buf = proc.stdout
+    attrs = {}
+    while buf:
+        if len(buf) < 4:
+            raise ValueError("truncated attribute header")
+        length, typ = struct.unpack_from("=HH", buf)
+        aligned = (length + 3) & ~3
+        if length < 4 or aligned > len(buf) or typ not in (1, 2) or typ in attrs:
+            raise ValueError("unexpected attribute framing")
+        attrs[typ] = buf[4:length]
+        buf = buf[aligned:]
+    if set(attrs) != {1,2} or len(attrs[1]) != 2:
+        raise ValueError("missing vendor reply attributes")
+    n, = struct.unpack("=H", attrs[1])
+    if n != wire_size or len(attrs[2]) != wire_size:
+        raise ValueError("unexpected reply length")
+    print("data:", attrs[2].hex(" "), flush=True)
+    return attrs[2][:size]
+
+AP="ap0"
+PROFILE="Hotspot-V11a-L4R-SCC"
+START=int(time.time())
+FAULT=r"Ucode asserted|Firmware has halted or crashed|TRAP [0-9]+\(|fatal reinit|axi timeout|bus is down\. we have nothing|brcmf.*(query.*timeout|bus.*down|firmware.*crash)"
+RESET=r"brcmf_c_preinit_dcmds: Firmware:|KAI_RSDB v4 apsta before|KAI_RSDB v9 inband|PM: suspend entry|PM: suspend exit"
+MARK="KAI_RSDB v11a after normal UP ret=0 value=1"
+
+def cmd(*args,timeout=30):
+    subprocess.run(args,check=True,timeout=timeout)
+
+def log():
+    return run("journalctl","-k","-b","--since",f"@{START}","--no-pager","-o","short-monotonic")
+
+def healthy():
+    if re.search(FAULT+"|"+RESET,log(),re.I):
+        raise RuntimeError("firmware fault or reinitialization; no further wireless operations")
+
+def scalar(name):
+    return struct.unpack("<I",query(name,4))[0]
+
+def main():
+    if os.geteuid()!=0:
+        raise RuntimeError("run with sudo")
+    for k,v in EXPECTED.items():
+        if (DEV/k).read_text().strip()!=v:
+            raise RuntimeError("device mismatch: "+k)
+    if run("uname","-r").strip()!="7.3.6-300.fc45.x86_64":
+        raise RuntimeError("kernel mismatch")
+    if "firmware-version: 01-68d7ff80" not in run("ethtool","-i",IFACE):
+        raise RuntimeError("firmware mismatch")
+    for k,v in {"kai_apsta":"Y","kai_apsta_restore":"Y","kai_ap_wlc_index":"-1",
+                "kai_bss_stop":"Y","kai_bss_start":"0","kai_rsdb_mode":"-2",
+                "kai_rsdb_down":"N","kai_rsdb_probe":"N","kai_disable_inband_ds":"N"}.items():
+        if pathlib.Path("/sys/module/brcmfmac/parameters",k).read_text().strip()!=v:
+            raise RuntimeError("parameter mismatch: "+k)
+    history=run("journalctl","-k","-b","--no-pager","-o","short-monotonic")
+    pos=history.rfind(MARK)
+    if pos<0:
+        raise RuntimeError("missing same-boot L2B restoration")
+    suffix=history[pos+len(MARK):]
+    if re.search(FAULT+"|"+RESET,suffix,re.I) or not re.search(r"KAI_RSDB bsscfg set if=0 bss=0 name=join .*ret=0",suffix):
+        raise RuntimeError("L2B to STA continuity not established")
+    phy=(pathlib.Path("/sys/class/net")/IFACE/"phy80211").resolve().name
+    index=(pathlib.Path("/sys/class/net")/IFACE/"ifindex").read_text().strip()
+    def interfaces():
+        return sorted(l.split()[1] for l in run("iw","dev").splitlines() if l.strip().startswith("Interface "))
+    if interfaces()!=[IFACE] or pathlib.Path("/sys/class/net",AP).exists():
+        raise RuntimeError("unexpected interface; do not remove existing devices")
+    if PROFILE in run("nmcli","-t","-f","NAME","connection","show").splitlines():
+        raise RuntimeError("temporary profile exists")
+    link=run("iw","dev",IFACE,"link")
+    match=re.search(r"^Connected to ([0-9a-f:]+)",link,re.I|re.M)
+    if not match:
+        raise RuntimeError("requires associated STA")
+    bssid=match[1]
+    sta_info=run("iw","dev",IFACE,"info")
+    m=re.search(r"^\s*(channel (\d+) \((\d+) MHz\), width: (20|40|80) MHz, center1: (\d+) MHz)\s*$",sta_info,re.M)
+    if not m:
+        raise RuntimeError("unsupported or unknown STA chandef")
+    SPEC=m[1]
+    channel,freq,width,center=map(int,m.groups()[1:])
+    # Only contiguous non-DFS low and upper 80 MHz blocks; never select DFS.
+    blocks=((36,40,44,48),(149,153,157,161))
+    freqs=tuple(center-width//2+10+20*i for i in range(width//20))
+    if freq!=5000+5*channel or freq not in freqs:
+        raise RuntimeError("inconsistent primary frequency")
+    components=tuple((f-5000)//5 for f in freqs)
+    if any(5000+5*c!=f for c,f in zip(components,freqs)):
+        raise RuntimeError("inconsistent constituent frequencies")
+    allowed=[]
+    for block in blocks:
+        for off in range(0,4,width//20):
+            allowed.append(block[off:off+width//20])
+    if components not in allowed or channel not in components:
+        raise RuntimeError("STA outside allowed non-DFS SCC blocks")
+    expected_spec=0xc000 | {20:0x1000,40:0x1800,80:0x2000}[width] | (components.index(channel)<<8) | ((center-5000)//5)
+    print(f"Selected SCC chandef: {SPEC}; components={components}; expected firmware chanspec=0x{expected_spec:04x}",flush=True)
+    reg=run("iw","reg","get")
+    print(reg,flush=True)
+    if not re.search(r"^country AL:",reg,re.M):
+        raise RuntimeError("actual Albanian regulatory domain required")
+    info=run("iw","phy",phy,"info")
+    for i,ch in enumerate(components):
+        lines=[l for l in info.splitlines() if re.search(r"\["+str(ch)+r"\]",l)]
+        print("Channel",ch,lines,flush=True)
+        if len(lines)!=1 or re.search(r"disabled|no IR|radar detection",lines[0],re.I):
+            raise RuntimeError("constituent channel not available for AP")
+        if width==80 and re.search(r"no 80\s*MHz",lines[0],re.I):
+            raise RuntimeError("80 MHz prohibited")
+        if width==40 and re.search(r"no HT40"+(r"\+" if i==0 else "-"),lines[0],re.I):
+            raise RuntimeError("40 MHz prohibited")
+        if width==20 and re.search(r"no 20\s*MHz",lines[0],re.I):
+            raise RuntimeError("20 MHz prohibited")
+    global_reg=reg.split("phy#",1)[0]
+    permitted=False
+    for line in global_reg.splitlines():
+        rule=re.search(r"\((\d+) - (\d+) @ (\d+)\)",line)
+        if rule:
+            lo,hi,bw=map(int,rule.groups())
+            if lo<=center-width//2 and hi>=center+width//2 and bw>=width and not re.search(r"\bDFS\b|NO-IR",line):
+                permitted=True
+    if not permitted:
+        raise RuntimeError("global regulatory rule does not permit requested block")
+    # Do not modify txpower, regulatory domain, STA power or Ethernet.
+    def defaults():
+        return tuple(run("ip",family,"route","show","default") for family in ("-4","-6"))
+    routes=defaults()
+    gw_routes=run("ip","-4","route","show","default","dev",IFACE)
+    gws=re.findall(r"^default via ([0-9.]+)",gw_routes,re.M)
+    if len(gws)!=1 or not any(l.startswith("default ") and f"dev {IFACE} " not in l for l in routes[0].splitlines()):
+        raise RuntimeError("expected Wi-Fi gateway and independent wired upstream")
+    gw=gws[0]
+    def check_sta():
+        healthy()
+        if (pathlib.Path("/sys/class/net")/IFACE/"ifindex").read_text().strip()!=index or (pathlib.Path("/sys/class/net")/IFACE/"phy80211").resolve().name!=phy:
+            raise RuntimeError("STA identity changed")
+        inf=run("iw","dev",IFACE,"info")
+        if SPEC not in inf or not re.search(r"^\s*type managed$",inf,re.M):
+            raise RuntimeError("STA chandef/type changed")
+        if not re.search(r"^Connected to "+re.escape(bssid)+r"\b",run("iw","dev",IFACE,"link"),re.I|re.M):
+            raise RuntimeError("STA association changed")
+        if defaults()!=routes:
+            raise RuntimeError("default routes changed")
+    def ping(count=3):
+        cmd("ping","-n","-I",IFACE,"-c",str(count),"-W","1",gw,timeout=10)
+    def check_ap():
+        check_sta()
+        inf=run("iw","dev",AP,"info")
+        print(inf,flush=True)
+        if SPEC not in inf or not re.search(r"^\s*type AP$",inf,re.M):
+            raise RuntimeError("AP chandef/type mismatch")
+        if (pathlib.Path("/sys/class/net")/AP/"phy80211").resolve().name!=phy:
+            raise RuntimeError("AP PHY mismatch")
+        if run("iw","dev",AP,"station","dump").strip():
+            raise RuntimeError("unexpected AP client")
+        for family in ("-4","-6"):
+            if run("ip",family,"-o","addr","show","dev",AP).strip():
+                raise RuntimeError("unexpected AP IP address")
+    check_sta()
+    if scalar("apsta")!=1 or scalar("chanspec")!=expected_spec:
+        raise RuntimeError("L3 firmware baseline not retained")
+    print("L4 initial APSTA=1; same-boot restore evidence present.",flush=True)
+    ping()
+    created=False
+    profile=False
+    active_pass=False
+    try:
+        cmd("iw","dev",IFACE,"interface","add",AP,"type","__ap")
+        created=True
+        cmd("nmcli","device","set",AP,"managed","yes")
+        for _ in range(40):
+            check_sta()
+            state=subprocess.run(["nmcli","-g","GENERAL.STATE","device","show",AP],capture_output=True,text=True,timeout=5)
+            if state.returncode==0 and state.stdout.startswith("30"):
+                break
+            time.sleep(.5)
+        else:
+            raise RuntimeError("secondary AP not ready")
+        ping()
+        print("Secondary AP creation gate passed.",flush=True)
+        cmd("nmcli","connection","add","type","wifi","ifname",AP,"con-name",PROFILE,
+            "ssid","RengokuZ-V11a-L4R-SCC","connection.autoconnect","no",
+            "802-11-wireless.mode","ap","802-11-wireless.band","a",
+            "802-11-wireless.channel",str(channel),"802-11-wireless.channel-width",str(width),
+            "wifi-sec.key-mgmt","wpa-psk","wifi-sec.psk",secrets.token_hex(24),
+            "ipv4.method","disabled","ipv6.method","disabled")
+        profile=True
+        cmd("nmcli","--wait","20","connection","up",PROFILE,"ifname",AP)
+        for _ in range(3):
+            check_ap()
+            ping(1)
+            time.sleep(1)
+        if scalar("apsta")!=1 or scalar("chanspec")!=expected_spec:
+            raise RuntimeError("firmware baseline changed in SCC")
+        check_ap()
+        active_pass=True
+        print("L4 SCC active gate passed.",flush=True)
+    finally:
+        if created:
+            healthy()
+            active=run("nmcli","-t","-f","NAME,DEVICE","connection","show","--active")
+            if f"{PROFILE}:{AP}" in active.splitlines():
+                cmd("nmcli","--wait","15","connection","down",PROFILE)
+            elif any(l.endswith(":"+AP) for l in active.splitlines()):
+                raise RuntimeError("unexpected active AP profile; no forced removal")
+            healthy()
+            active=run("nmcli","-t","-f","DEVICE","connection","show","--active")
+            if AP in active.splitlines():
+                raise RuntimeError("AP still active; no forced removal")
+            if pathlib.Path("/sys/class/net",AP).exists():
+                cmd("iw","dev",AP,"del")
+            if profile:
+                cmd("nmcli","connection","delete",PROFILE)
+            print("Secondary AP removed; temporary profile cleanup completed.",flush=True)
+    check_sta()
+    if interfaces()!=[IFACE]:
+        raise RuntimeError("unexpected residual wireless interface")
+    ping()
+    if scalar("apsta")!=1 or scalar("chanspec")!=expected_spec:
+        raise RuntimeError("APSTA or STA chanspec not retained after SCC")
+    evidence=log()
+    for pattern in (r"KAI_RSDB v10 create v3 result ret=0 explicit=0 requested_core=-1",
+                    r"KAI_RSDB v5 bss .*enable=0 ret=0",
+                    r"KAI_RSDB bsscfg set .*name=interface_remove .*ret=0"):
+        count=len(re.findall(pattern,evidence))
+        print("Kernel evidence count",count,pattern,flush=True)
+        if count!=1:
+            raise RuntimeError("missing or unexpected lifecycle evidence")
+    if "KAI_RSDB v11a down APSTA SET" in evidence:
+        raise RuntimeError("unexpected primary restoration during secondary stop")
+    healthy()
+    if not active_pass:
+        raise RuntimeError("active SCC gate not completed")
+    print("L4R PASS: restored APSTA=1, SCC create/start/stop/remove, STA and routes preserved.",flush=True)
+
+def terminate(signum,frame):
+    raise KeyboardInterrupt(f"signal {signum}")
+
+if __name__=="__main__":
+    signal.signal(signal.SIGTERM,terminate)
+    try:
+        main()
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyboardInterrupt) as exc:
+        print("STOP:",exc,file=sys.stderr,flush=True)
+        sys.exit(1)
