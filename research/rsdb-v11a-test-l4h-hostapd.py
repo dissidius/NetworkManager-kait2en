@@ -11,6 +11,7 @@ import secrets
 import signal
 import tempfile
 import shutil
+import shlex
 
 class FirmwareRejected(RuntimeError):
     pass
@@ -245,13 +246,28 @@ def main():
                 time.sleep(.5)
             else:
                 raise RuntimeError("NM did not release secondary interface")
-            # Ensure the existing D-Bus supplicant no longer owns ap0.
-            own=subprocess.run(["busctl","--system","call","fi.w1.wpa_supplicant1",
-                                "/fi/w1/wpa_supplicant1","fi.w1.wpa_supplicant1",
-                                "GetInterface","s",AP],capture_output=True,text=True,timeout=5)
-            if own.returncode==0 or "InterfaceUnknown" not in own.stderr and "unknown interface" not in own.stderr.lower() and "interface not found" not in own.stderr.lower() and "interface does not exist" not in own.stderr.lower():
-                print("Supplicant ownership check:",own.returncode,own.stderr,flush=True)
-                raise RuntimeError("cannot prove ap0 released by supplicant")
+            # Enumerate D-Bus interface ownership, not localized error strings.
+            for _ in range(20):
+                check_sta()
+                props=shlex.split(run("busctl","--system","get-property",
+                    "fi.w1.wpa_supplicant1","/fi/w1/wpa_supplicant1",
+                    "fi.w1.wpa_supplicant1","Interfaces"))
+                if len(props)<2 or props[0]!="ao" or int(props[1])!=len(props)-2:
+                    raise RuntimeError("unexpected supplicant Interfaces reply")
+                names=[]
+                for obj in props[2:]:
+                    prop=shlex.split(run("busctl","--system","get-property",
+                        "fi.w1.wpa_supplicant1",obj,
+                        "fi.w1.wpa_supplicant1.Interface","Ifname"))
+                    if len(prop)!=2 or prop[0]!="s":
+                        raise RuntimeError("unexpected supplicant Ifname reply")
+                    names.append(prop[1])
+                print("Existing supplicant interfaces:",names,flush=True)
+                if IFACE in names and AP not in names:
+                    break
+                time.sleep(.5)
+            else:
+                raise RuntimeError("cannot verify primary retained and ap0 released")
             # Prevent auto-created IPv6 link-local address only on this new interface.
             v6=pathlib.Path("/proc/sys/net/ipv6/conf",AP,"disable_ipv6")
             if v6.exists():
