@@ -1,0 +1,40 @@
+name: V12a BCM4364 experimental allocation build
+on:
+  push:
+    branches: [research/v12a-allocation]
+    paths:
+      - 'research/instrument-rsdb-v12a.py'
+      - 'research/build-rsdb-v12a.sh'
+      - 'research/rsdb-install-v12a.sh'
+      - 'research/RSDB-v12a-build.md'
+      - '.github/workflows/rsdb-v12a.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: fedora:45
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact V12a modules
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p out
+          bash research/build-rsdb-v12a.sh 2>&1 | tee out/build.log
+          (cd out && sha256sum -c SHA256SUMS)
+      - name: Upload verified V12a artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fedora45-rsdb-mode-v12a-7.3.6-300
+          path: out/
+          if-no-files-found: error
+      - name: Upload failed build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v12a-build-failure
+          path: out/build.log
+          if-no-files-found: warn
