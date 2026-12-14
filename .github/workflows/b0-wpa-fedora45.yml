@@ -1,5 +1,12 @@
 name: Fedora 45 B0 WPA-only rebuild
 on:
+  push:
+    branches:
+      - research/b0-wpa-fedora45-dec14
+    paths:
+      - 'scripts/build.sh'
+      - 'scripts/apply-quirk.py'
+      - '.github/workflows/b0-wpa-fedora45.yml'
   workflow_dispatch:
 permissions:
   contents: read
