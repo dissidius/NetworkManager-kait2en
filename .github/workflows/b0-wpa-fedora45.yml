@@ -1,0 +1,78 @@
+name: Fedora 45 B0 WPA-only rebuild
+on:
+  push:
+    branches:
+      - research/b0-wpa-fedora45-dec14
+    paths:
+      - '.github/workflows/b0-wpa-fedora45.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    timeout-minutes: 90
+    steps:
+      - name: Refresh Fedora and install build tooling
+        run: |
+          dnf5 -y --refresh upgrade
+          dnf5 -y install git rpm-build dnf5-plugins python3 findutils diffutils
+      - uses: actions/checkout@v4
+      - name: Verify original WPA-only build inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object scripts/apply-quirk.py)" = 088a9e154c8a748736f215f1c62273c99c6c0245
+          test "$(git hash-object scripts/build.sh)" = 504619c3cbd6ed1428d4af6c45d75b63ffe83dc6
+          echo "Original WPA-only source transformation verified."
+      - name: Fresh build from matching Fedora source RPM
+        shell: bash
+        run: bash scripts/build.sh
+      - name: Verify and record package provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s out/kait2en-generated.patch
+          grep -F 'quirk_is_brcmfmac' out/kait2en-generated.patch
+          grep -F 'WPA-PSK-SHA256' out/kait2en-generated.patch
+          grep -F 'NM_SETTING_WIRELESS_SECURITY_PMF_REQUIRED' out/kait2en-generated.patch
+          for name in NetworkManager NetworkManager-wifi; do
+            for dir in original patched; do
+              rpmfile="out/$dir/$name-1.58.1-3.fc45.x86_64.rpm"
+              test -s "$rpmfile"
+              test "$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE} %{ARCH}' "$rpmfile")" = "$name 1.58.1-3.fc45 x86_64"
+            done
+          done
+          (
+            echo "Fresh Fedora 45 WPA-only rebuild"
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Build UTC: $(date -u +%FT%TZ)"
+            echo "Target: NetworkManager 1.58.1-3.fc45 x86_64"
+            echo "Original quirk blob: $(git hash-object scripts/apply-quirk.py)"
+            echo "Original build script blob: $(git hash-object scripts/build.sh)"
+            echo "No HT40, RSDB, APSTA, wireless driver or kernel changes."
+            echo "Fedora source RPM:"
+            sha256sum work/NetworkManager-1.58.1-3.fc45.src.rpm
+            echo "Build environment:"
+            rpm -q fedora-release-common gcc glibc rpm
+          ) > out/BUILD-PROVENANCE.txt
+          cd out
+          sha256sum -c SHA256SUMS
+          sha256sum BUILD-PROVENANCE.txt >> SHA256SUMS
+      - name: Publish verified B0 WPA-only packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: fedora45-networkmanager-b0-wpa-1.58.1-3-dec14
+          path: out/
+          if-no-files-found: error
+      - name: Publish diagnostics if build fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b0-wpa-build-diagnostics
+          path: |
+            out/build.log
+            out/kait2en-generated.patch
+          if-no-files-found: warn
