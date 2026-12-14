@@ -1,10 +1,5 @@
 name: Fedora 45 B0 WPA-only rebuild
 on:
-  push:
-    branches:
-      - research/b0-wpa-fedora45-dec14
-    paths:
-      - '.github/workflows/b0-wpa-fedora45.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,22 +40,34 @@ jobs:
               test "$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE} %{ARCH}' "$rpmfile")" = "$name 1.58.1-3.fc45 x86_64"
             done
           done
+          : "${GITHUB_SHA:?Missing GitHub commit SHA}"
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          checked_out=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)
+          test "$checked_out" = "$GITHUB_SHA"
+          quirk_blob=$(git hash-object scripts/apply-quirk.py)
+          build_blob=$(git hash-object scripts/build.sh)
+          test "$quirk_blob" = 088a9e154c8a748736f215f1c62273c99c6c0245
+          test "$build_blob" = 504619c3cbd6ed1428d4af6c45d75b63ffe83dc6
+          source_hash=$(sha256sum work/NetworkManager-1.58.1-3.fc45.src.rpm)
+          build_utc=$(date -u +%FT%TZ)
           (
             echo "Fresh Fedora 45 WPA-only rebuild"
-            echo "Commit: $(git rev-parse HEAD)"
-            echo "Build UTC: $(date -u +%FT%TZ)"
+            echo "Commit: $GITHUB_SHA"
+            echo "Build UTC: $build_utc"
             echo "Target: NetworkManager 1.58.1-3.fc45 x86_64"
-            echo "Original quirk blob: $(git hash-object scripts/apply-quirk.py)"
-            echo "Original build script blob: $(git hash-object scripts/build.sh)"
+            echo "Original quirk blob: $quirk_blob"
+            echo "Original build script blob: $build_blob"
             echo "No HT40, RSDB, APSTA, wireless driver or kernel changes."
             echo "Fedora source RPM:"
-            sha256sum work/NetworkManager-1.58.1-3.fc45.src.rpm
+            printf '%s\n' "$source_hash"
             echo "Build environment:"
             rpm -q fedora-release-common gcc glibc rpm
           ) > out/BUILD-PROVENANCE.txt
+          grep -Fx "Commit: $GITHUB_SHA" out/BUILD-PROVENANCE.txt
           cd out
           sha256sum -c SHA256SUMS
           sha256sum BUILD-PROVENANCE.txt >> SHA256SUMS
+          sha256sum -c SHA256SUMS
       - name: Publish verified B0 WPA-only packages
         uses: actions/upload-artifact@v4
         with:
