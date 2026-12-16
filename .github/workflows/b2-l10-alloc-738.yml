@@ -1,0 +1,49 @@
+name: B2-L10 isolated allocation experiment Fedora 45
+on:
+  push:
+    branches: [research/b2-l10-alloc-738]
+    paths:
+      - 'research/b2-l10-alloc.py'
+      - 'research/b2-l6-port.py'
+      - 'research/b2-l9-bss-stop.py'
+      - 'research/build-b2-l10.sh'
+      - 'research/B2-L10-build.md'
+      - '.github/workflows/b2-l10-alloc-738.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: fedora:45
+    timeout-minutes: 60
+    steps:
+      - name: Install checkout tooling
+        run: dnf5 -y install git-core
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify source checkout and build
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p out
+          bash -n research/build-b2-l10.sh
+          bash research/build-b2-l10.sh 2>&1 | tee out/build.log
+          (cd out && sha256sum -c SHA256SUMS)
+      - name: Publish verified candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: fedora45-b2-l10-alloc-7.3.8-300
+          path: out/
+          if-no-files-found: error
+      - name: Publish failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b2-l10-build-failure
+          path: |
+            out/build.log
+            out/b2-l10.patch
+            out/l10-only.patch
+          if-no-files-found: warn
